@@ -241,7 +241,7 @@ class YTDLP_Downloader:
         headers = {
             key: value for key, value in (self.custom_headers or {}).items() if value
         }
-
+        is_android = bool(os.environ.get("ANDROID_ARGUMENT"))
         options: dict[str, Any] = {
             "format": _resolve_format(self.audio_only),
             "outtmpl": f"{stem}.%(ext)s",
@@ -251,12 +251,15 @@ class YTDLP_Downloader:
             "noprogress": True,
             "retries": max(1, _cfg_int("DOWNLOAD", "retry_count", 30)),
             "fragment_retries": max(1, _cfg_int("DOWNLOAD", "retry_count", 30)),
-            "concurrent_fragment_downloads": max(
-                1, _cfg_int("DOWNLOAD", "thread_count", 8)
-            ),
+            "concurrent_fragment_downloads": 2
+            if is_android
+            else max(1, _cfg_int("DOWNLOAD", "thread_count", 8)),
             "http_headers": headers,
             "progress_hooks": [lambda data: self._progress_hook(bar_mgr, data)],
-            "socket_timeout": max(1, _cfg_int("REQUESTS", "timeout", 30)),
+            "socket_timeout": 10
+            if is_android
+            else max(1, _cfg_int("REQUESTS", "timeout", 30)),
+            "nopart": is_android,
         }
 
         if headers:
