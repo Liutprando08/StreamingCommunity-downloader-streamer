@@ -239,9 +239,7 @@ class YTDLP_Downloader:
     def _build_options(self, bar_mgr: DownloadBarManager) -> dict[str, Any]:
         stem = os.path.splitext(self.output_path)[0].replace("%", "%%")
         headers = {
-            key: value
-            for key, value in (self.custom_headers or {}).items()
-            if value
+            key: value for key, value in (self.custom_headers or {}).items() if value
         }
 
         options: dict[str, Any] = {
@@ -282,6 +280,19 @@ class YTDLP_Downloader:
         if ffmpeg_path:
             options["ffmpeg_location"] = ffmpeg_path
 
+        class _YtdlpLogger:
+            def debug(self, msg: str) -> None:
+                if not msg.startswith("[debug] "):
+                    print(f"[yt-dlp] {msg}")
+
+            def warning(self, msg: str) -> None:
+                print(f"[yt-dlp WARN] {msg}")
+
+            def error(self, msg: str) -> None:
+                print(f"[yt-dlp ERROR] {msg}")
+
+        options["logger"] = _YtdlpLogger()
+        options["nocheckcertificate"] = True
         return options
 
     def _progress_hook(self, bar_mgr: DownloadBarManager, data: dict[str, Any]) -> None:
@@ -305,9 +316,7 @@ class YTDLP_Downloader:
                 if speed
                 else "0B/s"
             )
-            duration = (
-                internet_manager.format_time(eta) if eta is not None else "--"
-            )
+            duration = internet_manager.format_time(eta) if eta is not None else "--"
 
             payload: dict[str, Any] = {
                 "task_key": "video",

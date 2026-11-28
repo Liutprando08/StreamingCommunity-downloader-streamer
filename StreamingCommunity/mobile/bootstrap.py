@@ -12,6 +12,17 @@ from __future__ import annotations
 import os
 import sys
 
+
+import ssl
+
+try:
+    import certifi
+
+    os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+    os.environ.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
+except ImportError:
+    ssl._create_default_https_context = ssl._create_unverified_context
+
 APP_NAME = "StreamingCommunity"
 HOME_ENV = "STREAMINGCOMMUNITY_HOME"
 OUTPUT_ENV = "STREAMINGCOMMUNITY_OUTPUT"
@@ -63,7 +74,9 @@ def prepare(home: str | None = None, output_root: str | None = None) -> dict[str
     them.  Call this exactly once, before importing any other
     ``StreamingCommunity`` module.
     """
-    resolved_home = os.path.abspath(os.path.expanduser(home)) if home else default_home()
+    resolved_home = (
+        os.path.abspath(os.path.expanduser(home)) if home else default_home()
+    )
     os.makedirs(resolved_home, exist_ok=True)
 
     resolved_output = (

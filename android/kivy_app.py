@@ -6,6 +6,18 @@ the yt-dlp download engine, so the app only needs a thin UI on top of
 """
 
 from __future__ import annotations
+import sys
+import importlib.abc
+
+
+class _BlockCryptodome(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        if fullname == "Cryptodome" or fullname.startswith("Cryptodome."):
+            raise ModuleNotFoundError(f"No module named '{fullname}'")
+        return None
+
+
+sys.meta_path.insert(0, _BlockCryptodome())
 
 import os
 import threading
@@ -146,9 +158,7 @@ class MobileRoot(BoxLayout):
     def _build_results(self):
         wrapper = ScrollView(size_hint=(1, 0.34))
         self.results_grid = GridLayout(cols=1, spacing=dp(4), size_hint_y=None)
-        self.results_grid.bind(
-            minimum_height=self.results_grid.setter("height")
-        )
+        self.results_grid.bind(minimum_height=self.results_grid.setter("height"))
         wrapper.add_widget(self.results_grid)
         self.add_widget(wrapper)
 
@@ -161,9 +171,7 @@ class MobileRoot(BoxLayout):
 
         wrapper = ScrollView(size_hint=(1, 0.3))
         self.episodes_grid = GridLayout(cols=1, spacing=dp(4), size_hint_y=None)
-        self.episodes_grid.bind(
-            minimum_height=self.episodes_grid.setter("height")
-        )
+        self.episodes_grid.bind(minimum_height=self.episodes_grid.setter("height"))
         wrapper.add_widget(self.episodes_grid)
         self.add_widget(wrapper)
 
@@ -173,7 +181,9 @@ class MobileRoot(BoxLayout):
         self.download_button.bind(on_release=lambda *_: self.start_download())
         row.add_widget(self.download_button)
 
-        self.cancel_button = Button(text="Annulla", disabled=True, size_hint_x=None, width=dp(90))
+        self.cancel_button = Button(
+            text="Annulla", disabled=True, size_hint_x=None, width=dp(90)
+        )
         self.cancel_button.bind(on_release=lambda *_: self.cancel_download())
         row.add_widget(self.cancel_button)
         self.add_widget(row)
@@ -210,12 +220,16 @@ class MobileRoot(BoxLayout):
             except Exception as exc:  # surface to the UI thread
                 traceback.print_exc()
                 Clock.schedule_once(
-                    lambda *_: self._finish_bg(None, exc, on_success, on_error), 0
+                    lambda *_, err=exc: self._finish_bg(
+                        None, err, on_success, on_error
+                    ),
+                    0,
                 )
                 return
 
             Clock.schedule_once(
-                lambda *_: self._finish_bg(result, None, on_success, on_error), 0
+                lambda *_, res=result: self._finish_bg(res, None, on_success, on_error),
+                0,
             )
 
         threading.Thread(target=worker, daemon=True).start()
@@ -261,9 +275,7 @@ class MobileRoot(BoxLayout):
             return
 
         for entry in entries:
-            self.results_grid.add_widget(
-                SearchResultButton(entry, self._on_entry)
-            )
+            self.results_grid.add_widget(SearchResultButton(entry, self._on_entry))
         self._set_status(f"{len(entries)} risultati. Seleziona un titolo.")
 
     def _on_entry(self, entry: dict):
@@ -365,10 +377,15 @@ class MobileRoot(BoxLayout):
                 )
             except Exception as exc:
                 traceback.print_exc()
-                Clock.schedule_once(lambda *_: self._download_finished({
-                    "success": False,
-                    "error": str(exc),
-                }), 0)
+                Clock.schedule_once(
+                    lambda *_: self._download_finished(
+                        {
+                            "success": False,
+                            "error": str(exc),
+                        }
+                    ),
+                    0,
+                )
                 return
 
             Clock.schedule_once(lambda *_: self._download_finished(result), 0)
