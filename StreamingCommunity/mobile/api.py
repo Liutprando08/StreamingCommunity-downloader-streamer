@@ -8,6 +8,7 @@ and polls :func:`download_state` from the UI thread.
 from __future__ import annotations
 
 import importlib
+import os
 import threading
 import uuid
 from typing import Any, Callable
@@ -44,6 +45,7 @@ def configure() -> None:
     :class:`~StreamingCommunity.source.utils.tracker.DownloadTracker` updates
     available for the UI.
     """
+    os.environ["STREAMINGCOMMUNITY_FORCE_YTDLP"] = "1"
     context_tracker.is_gui = True
 
 

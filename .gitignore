@@ -57,3 +57,10 @@ start.sh
 console.log
 /.cache
 PLAN.md
+
+# Android build artifacts and vendored binaries
+android/.buildozer/
+android/bin/
+android/libs/
+android/build.log
+

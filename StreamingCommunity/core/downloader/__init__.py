@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Callable
 
 from StreamingCommunity.utils import config_manager
@@ -25,6 +26,9 @@ __all__ = [
 
 def _engine() -> str:
     """Return the configured download engine for the migrated services."""
+    # Embedded/mobile hosts cannot run the legacy N_m3u8DL-RE binary.
+    if os.environ.get("STREAMINGCOMMUNITY_FORCE_YTDLP") == "1":
+        return "ytdlp"
     try:
         value = config_manager.config.get(
             "DOWNLOAD", "engine", default="ytdlp"

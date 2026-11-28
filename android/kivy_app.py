@@ -25,6 +25,8 @@ from kivy.uix.scrollview import ScrollView
 from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 
+from wakelock import WakeLock
+
 # ``prepare`` must run before importing anything that instantiates ConfigManager.
 from StreamingCommunity.mobile import bootstrap
 
@@ -38,6 +40,20 @@ api.configure()
 def _truncate(value: object, limit: int = 160) -> str:
     text = str(value or "")
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _ffmpeg_hint() -> str:
+    """Return a short ffmpeg status string for the status bar."""
+    try:
+        from StreamingCommunity.setup import get_ffmpeg_path
+
+        path = get_ffmpeg_path()
+    except Exception:
+        path = None
+
+    if path:
+        return f"ffmpeg: {os.path.basename(path)}"
+    return "ATTENZIONE: ffmpeg non trovato (serve per unire video e audio)"
 
 
 class SearchResultButton(Button):
@@ -80,6 +96,7 @@ class MobileRoot(BoxLayout):
         self.seasons: dict[int, list[dict]] = {}
         self.download_id: str | None = None
         self._busy = False
+        self._wakelock = WakeLock()
 
         self._build_header()
         self._build_results()
@@ -119,7 +136,7 @@ class MobileRoot(BoxLayout):
         self.add_widget(row)
 
         self.status = Label(
-            text=f"Cartella: {PATHS['output']}",
+            text=f"{_ffmpeg_hint()} · Cartella: {PATHS['output']}",
             size_hint_y=None,
             height=dp(40),
             font_size="12sp",
@@ -335,6 +352,7 @@ class MobileRoot(BoxLayout):
         self.progress_label.text = "Avvio download…"
         self._set_busy(True)
         self.cancel_button.disabled = False
+        self._wakelock.acquire()
 
         def worker():
             try:
@@ -358,6 +376,7 @@ class MobileRoot(BoxLayout):
         threading.Thread(target=worker, daemon=True).start()
 
     def _download_finished(self, result: dict):
+        self._wakelock.release()
         self._busy = False
         self.download_button.disabled = self.entry is None
         self.cancel_button.disabled = True
@@ -402,7 +421,13 @@ class StreamingCommunityMobileApp(App):
 
     def build(self):
         Window.clearcolor = (0.08, 0.08, 0.1, 1)
-        return MobileRoot()
+        self.root_widget = MobileRoot()
+        return self.root_widget
+
+    def on_stop(self):
+        root = getattr(self, "root_widget", None)
+        if root is not None:
+            root._wakelock.release()
 
 
 def main():
