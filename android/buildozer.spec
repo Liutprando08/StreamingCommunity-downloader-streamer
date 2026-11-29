@@ -14,16 +14,16 @@ source.exclude_dirs = .git,.venv,__pycache__,tests,Test,dist,Video,.cache,.ruff_
 source.exclude_patterns = *.pyc,*.pyo,*.spec,uv.lock
 
 version = 0.1.0
-
 # ── Python dependencies ───────────────────────────────────────────────────
 # v1 targets the clear HLS services (StreamingCommunity / Altadefinizione).
 # curl-cffi, textual and the legacy DRM binaries are deliberately excluded:
 # they are native/desktop-only.
 
-requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.0,httpx2,httpcore2,anyio,h11,truststore,typing-extensions,bs4,beautifulsoup4,soupsieve,rich,markdown-it-py,mdurl,pygments,unidecode,pathvalidate,ua-generator,jsbeautifier,editorconfig,ttconv,yt-dlp,requests,certifi,urllib3,idna,charset-normalizer
+requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.0,httpx2,httpcore2,anyio,h11,truststore,typing-extensions,bs4,beautifulsoup4,soupsieve,rich,markdown-it-py,mdurl,pygments,unidecode,pathvalidate,ua-generator,jsbeautifier,editorconfig,ttconv,yt-dlp,requests,certifi,urllib3,idna,charset-normalizer,pyjnius
 # ── Android ───────────────────────────────────────────────────────────────
 
 android.add_libs_arm64_v8a = libs/arm64-v8a/*.so
+android.manifest.extract_native_libs = true
 orientation = portrait
 fullscreen = 0
 android.permissions = INTERNET,ACCESS_NETWORK_STATE,WAKE_LOCK

@@ -23,7 +23,21 @@ import os
 import threading
 import traceback
 import uuid
+import socket
 
+# --- ATTIVAZIONE CACHE DNS GLOBALE PER ANDROID ---
+_orig_getaddrinfo = socket.getaddrinfo
+_dns_cache: dict[tuple, list] = {}
+
+
+def _cached_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    key = (host, port, family, type, proto, flags)
+    if key not in _dns_cache:
+        _dns_cache[key] = _orig_getaddrinfo(host, port, family, type, proto, flags)
+    return _dns_cache[key]
+
+
+socket.getaddrinfo = _cached_getaddrinfo
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window

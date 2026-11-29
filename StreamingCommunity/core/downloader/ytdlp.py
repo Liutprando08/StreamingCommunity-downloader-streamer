@@ -6,6 +6,7 @@ import logging
 import os
 import re
 from typing import Any, Callable
+from urllib.parse import urljoin
 
 import yt_dlp
 from yt_dlp.utils import DownloadCancelled, DownloadError
@@ -15,7 +16,16 @@ from StreamingCommunity.core.ui.bar_manager import DownloadBarManager
 from StreamingCommunity.source.utils.tracker import context_tracker, download_tracker
 from StreamingCommunity.utils import config_manager, internet_manager, os_manager
 from StreamingCommunity.utils.console.shared import console
-from StreamingCommunity.utils.http_client import get_headers
+from StreamingCommunity.utils.http_client import create_client, get_headers
+
+from .filters import (
+    is_audio,
+    is_combined,
+    is_raw_selector,
+    select_audio,
+    select_video,
+    subtitle_languages,
+)
 
 # Config
 EXTENSION_OUTPUT = config_manager.config.get("PROCESS", "extension")
@@ -48,53 +58,30 @@ def _cfg_bool(section: str, key: str, default: bool = False) -> bool:
         return default
 
 
-def _audio_selector() -> str:
-    """Translate the N_m3u8DL-RE ``select_audio`` language hint to yt-dlp.
-
-    ``lang='ita|Ita|it':for=best`` becomes a yt-dlp audio selector that prefers
-    those language codes and falls back to the best audio track.
-    """
-    select_audio = str(_cfg("DOWNLOAD", "select_audio", "") or "").strip()
-    match = re.search(r"lang='([^']+)'", select_audio)
-    if not match:
-        return "ba"
-
-    langs = [item.strip() for item in match.group(1).split("|") if item.strip()]
-    if not langs:
-        return "ba"
-
-    pattern = "|".join(re.escape(item) for item in langs)
-    return f"ba[language~='(?i)^({pattern})$']"
-
-
-def _resolve_format(audio_only: bool = False) -> str:
-    """Build the yt-dlp format selector from the existing download config."""
-    if audio_only:
-        return "ba/b"
-
-    custom = str(_cfg("DOWNLOAD", "ytdlp_format", "") or "").strip()
-    if custom:
-        return custom
-
-    audio = _audio_selector()
-    select_video = str(_cfg("DOWNLOAD", "select_video", "best") or "best").strip()
-
-    if select_video.isdigit():
-        height = int(select_video)
-        if audio == "ba":
-            return f"bv*[height<={height}]+ba/b[height<={height}]"
-        return (
-            f"bv*[height<={height}]+{audio}/"
-            f"bv*[height<={height}]+ba/b[height<={height}]"
+def _best_fallback(formats: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Best format that already carries both video and audio."""
+    combined = [fmt for fmt in formats if is_combined(fmt)]
+    if combined:
+        return max(
+            combined,
+            key=lambda fmt: (
+                float(fmt.get("height") or 0),
+                float(fmt.get("tbr") or 0),
+            ),
         )
-
-    # A raw yt-dlp selector is accepted as-is.
-    if select_video != "best" and any(char in select_video for char in "[+/"):
-        return select_video
-
-    if audio == "ba":
-        return "bv*+ba/b"
-    return f"bv*+{audio}/bv*+ba/b"
+    videos = [fmt for fmt in formats if fmt.get("vcodec") != "none"]
+    if videos:
+        return max(
+            videos,
+            key=lambda fmt: (
+                float(fmt.get("height") or 0),
+                float(fmt.get("tbr") or 0),
+            ),
+        )
+    audios = [fmt for fmt in formats if is_audio(fmt)]
+    if audios:
+        return max(audios, key=lambda fmt: float(fmt.get("tbr") or 0))
+    return formats[-1] if formats else None
 
 
 def _proxy() -> str | None:
@@ -110,6 +97,56 @@ def _proxy() -> str | None:
 
 
 def _ffmpeg_path() -> str | None:
+    if "ANDROID_ARGUMENT" in os.environ:
+        try:
+            from jnius import autoclass
+            import yt_dlp.postprocessor.ffmpeg as ytdlp_ffmpeg
+
+            PythonActivity = autoclass("org.kivy.android.PythonActivity")
+            native_dir = PythonActivity.mActivity.getApplicationInfo().nativeLibraryDir
+
+            ffmpeg_so = os.path.join(native_dir, "libffmpeg.so")
+            ffprobe_so = os.path.join(native_dir, "libffprobe.so")
+            has_ffprobe = os.path.exists(ffprobe_so)
+
+            if os.path.exists(ffmpeg_so):
+                os.environ["LD_LIBRARY_PATH"] = (
+                    f"{native_dir}:{os.environ.get('LD_LIBRARY_PATH', '')}"
+                )
+
+                paths_dict = {
+                    "ffmpeg": ffmpeg_so,
+                    "ffprobe": ffprobe_so if has_ffprobe else None,
+                }
+
+                def _android_determine(self):
+                    self._paths = paths_dict
+
+                FFPP = ytdlp_ffmpeg.FFmpegPostProcessor
+                FFPP._paths = paths_dict
+                FFPP._features = {}
+                FFPP._determine_executables = _android_determine
+                FFPP.basename = property(lambda self: "ffmpeg")
+                FFPP.probe_basename = property(
+                    lambda self: "ffprobe" if has_ffprobe else None
+                )
+                FFPP.executable = property(lambda self: ffmpeg_so)
+                FFPP.probe_executable = property(
+                    lambda self: ffprobe_so if has_ffprobe else None
+                )
+                FFPP.available = property(lambda self: True)
+                FFPP.probe_available = property(lambda self: has_ffprobe)
+                FFPP.check_version = lambda self: True
+                ytdlp_ffmpeg._get_ffmpeg_version = lambda prog: (6, 0)
+
+                print(f"[FFMPEG DEBUG] Patch totale applicata a: {ffmpeg_so}")
+                return native_dir
+            else:
+                print(f"[FFMPEG DEBUG] libffmpeg.so non trovato in {native_dir}")
+
+        except Exception as e:
+            print(f"[FFMPEG DEBUG] Eccezione Android: {e}")
+
     try:
         from StreamingCommunity.setup import get_ffmpeg_path
 
@@ -159,6 +196,11 @@ class YTDLP_Downloader:
 
         self.file_already_exists = os.path.exists(self.output_path)
         self.error: str | None = None
+        # Populated by ``extract_info`` so subtitles can be resolved after the
+        # video/audio merge. ``_active_ydl`` lets the format selector reuse
+        # yt-dlp for advanced native selectors.
+        self._last_info: dict[str, Any] | None = None
+        self._active_ydl: Any = None
 
     def start(self) -> tuple[str | None, bool]:
         """Run the download and return ``(output_path, cancelled)``."""
@@ -226,6 +268,7 @@ class YTDLP_Downloader:
             self._complete(False, reason)
             return None, False
 
+        self._apply_subtitles(final_path)
         self._print_summary(final_path)
         self._complete(True, None, final_path)
         return final_path, False
@@ -234,7 +277,272 @@ class YTDLP_Downloader:
         with DownloadBarManager(self.download_id) as bar_mgr:
             bar_mgr.add_prebuilt_tasks([("video", "Video")])
             with yt_dlp.YoutubeDL(self._build_options(bar_mgr)) as ydl:  # type: ignore[arg-type]
-                ydl.download([self.url])  # type: ignore[arg-type]
+                self._active_ydl = ydl
+                try:
+                    self._last_info = ydl.extract_info(self.url, download=True)  # type: ignore[arg-type]
+                finally:
+                    self._active_ydl = None
+
+    def _format_selector(self) -> Any:
+        """Return the yt-dlp format selector.
+
+        A custom ``DOWNLOAD.ytdlp_format`` is passed through untouched. The
+        default is a callable so the N_m3u8-style ``select_video`` and
+        ``select_audio`` filters can select several tracks (for example every
+        language listed in ``select_audio``).
+        """
+        custom = str(_cfg("DOWNLOAD", "ytdlp_format", "") or "").strip()
+        if custom:
+            return custom
+        return self._select_streams
+
+    def _select_with_ytdlp(
+        self, formats: list[dict[str, Any]], selector: str
+    ) -> list[dict[str, Any]]:
+        """Let yt-dlp evaluate an advanced native selector."""
+        ydl = self._active_ydl
+        if ydl is None:
+            return []
+        try:
+            built = ydl.build_format_selector(selector)
+            return list(ydl._select_formats(formats, built))
+        except Exception:
+            logger.debug(
+                "Could not evaluate yt-dlp selector %r", selector, exc_info=True
+            )
+            return []
+
+    def _select_streams(self, ctx: dict[str, Any]) -> list[dict[str, Any]]:
+        """Choose video and every requested audio track from the extracted info."""
+        formats = list(ctx.get("formats") or [])
+        if not formats:
+            return []
+
+        if self.audio_only:
+            selected = select_audio(formats, _cfg("DOWNLOAD", "select_audio", ""))
+            if selected:
+                return self._merge_selected(formats, selected)
+            fallback = _best_fallback(formats)
+            return [fallback] if fallback else []
+
+        selected: list[dict[str, Any]] = []
+        select_video_value = str(_cfg("DOWNLOAD", "select_video", "best") or "best")
+
+        if is_raw_selector(select_video_value):
+            picked = self._select_with_ytdlp(formats, select_video_value)
+            if picked:
+                # A native selector that already includes audio is authoritative.
+                if any(is_audio(fmt) or is_combined(fmt) for fmt in picked):
+                    return picked
+                selected.extend(picked[:1])
+
+        if not selected:
+            video = select_video(formats, select_video_value)
+            if video is not None:
+                selected.append(video)
+
+        audios = select_audio(formats, _cfg("DOWNLOAD", "select_audio", ""))
+        if audios:
+            selected.extend(audios)
+        elif selected and not is_combined(selected[0]):
+            # No separate audio rendition: prefer a format that already has audio.
+            fallback = _best_fallback(formats)
+            if fallback is not None:
+                selected = [fallback]
+
+        if not selected:
+            fallback = _best_fallback(formats)
+            if fallback is not None:
+                selected = [fallback]
+
+        # Keep the order but drop duplicate format ids.
+        unique: list[dict[str, Any]] = []
+        seen: set[Any] = set()
+        for fmt in selected:
+            key = fmt.get("format_id")
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(fmt)
+        return self._merge_selected(formats, unique)
+
+    def _merge_selected(
+        self, formats: list[dict[str, Any]], selected: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Ask yt-dlp to merge the selected formats into one download.
+
+        Returning a flat list from the format callable makes yt-dlp download
+        every entry separately; a single dict with ``requested_formats`` makes
+        it download all tracks and merge them into the output file. Format ids
+        are sanitized by yt-dlp (no ``+``, ``/`` or brackets), so they can be
+        joined with ``+`` safely.
+        """
+        if len(selected) <= 1:
+            return selected
+
+        format_ids = [str(fmt.get("format_id")) for fmt in selected]
+        if any(not format_id or format_id == "None" for format_id in format_ids):
+            return selected
+
+        merged = self._select_with_ytdlp(formats, "+".join(format_ids))
+        return merged or selected
+
+    def _apply_subtitles(self, output_path: str) -> None:
+        """Download the configured subtitle languages and mux them in.
+
+        yt-dlp exposes HLS subtitle renditions, but some sites return a nested
+        m3u8 playlist instead of a direct WebVTT file. The playlist is resolved
+        here so the subtitles are real text, then ``join_subtitles`` adds them
+        to the output (or they stay next to it when ``merge_subtitle`` is off).
+        """
+        if self.audio_only or not output_path:
+            return
+
+        info = self._last_info or {}
+        subtitles = info.get("subtitles") or {}
+        if not subtitles:
+            return
+
+        languages = subtitle_languages(
+            subtitles, _cfg("DOWNLOAD", "select_subtitle", "")
+        )
+        if not languages:
+            return
+
+        downloaded: list[dict[str, str]] = []
+        for language in languages:
+            item = self._download_subtitle(
+                output_path, language, subtitles.get(language) or []
+            )
+            if item:
+                downloaded.append(item)
+
+        if not downloaded:
+            return
+
+        if not _cfg_bool("PROCESS", "merge_subtitle", True):
+            return
+
+        try:
+            from StreamingCommunity.core.processors import join_subtitles
+
+            merged, _ = join_subtitles(output_path, downloaded, output_path)
+        except Exception as exc:
+            logger.warning("Could not merge subtitles: %s", exc)
+            return
+
+        if not merged:
+            return
+
+        for item in downloaded:
+            try:
+                os.remove(item["path"])
+            except OSError:
+                pass
+
+    def _download_subtitle(
+        self, output_path: str, language: str, formats: list[dict[str, Any]]
+    ) -> dict[str, str] | None:
+        if not formats:
+            return None
+
+        # Prefer a direct subtitle file; HLS renditions are resolved anyway.
+        def sort_key(fmt: dict[str, Any]) -> int:
+            ext = str(fmt.get("ext") or "").lower()
+            return 0 if ext in ("vtt", "srt", "ass") else 1
+
+        chosen = sorted(formats, key=sort_key)[0]
+        url = chosen.get("url")
+        if not url:
+            return None
+
+        headers = dict(self.custom_headers or {})
+        for key, value in (chosen.get("http_headers") or {}).items():
+            if value:
+                headers[key] = value
+
+        try:
+            content = self._fetch_subtitle_content(str(url), headers)
+        except Exception as exc:
+            logger.warning("Could not download subtitle %s: %s", language, exc)
+            return None
+
+        if not content.strip():
+            return None
+
+        extension = self._subtitle_extension(content, chosen.get("ext"))
+        stem = os.path.splitext(output_path)[0]
+        safe_language = re.sub(r"[^\w.-]+", "_", str(language)) or "und"
+        subtitle_path = f"{stem}.{safe_language}{extension}"
+        with open(subtitle_path, "w", encoding="utf-8") as file:
+            file.write(content)
+
+        return {
+            "path": subtitle_path,
+            "name": str(language),
+            "language": str(language),
+        }
+
+    def _fetch_subtitle_content(self, url: str, headers: dict[str, str]) -> str:
+        with create_client(headers=headers) as client:
+            response = client.get(url)
+            response.raise_for_status()
+            text = response.text
+
+        if text.lstrip().startswith("#EXTM3U"):
+            return self._resolve_hls_subtitle(text, url, headers)
+        return text
+
+    def _resolve_hls_subtitle(
+        self, playlist: str, base_url: str, headers: dict[str, str]
+    ) -> str:
+        segment_urls = [
+            urljoin(base_url, line.strip())
+            for line in playlist.splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        if not segment_urls:
+            return playlist
+
+        parts: list[str] = []
+        with create_client(headers=headers) as client:
+            for segment_url in segment_urls:
+                response = client.get(segment_url)
+                response.raise_for_status()
+                parts.append(response.text)
+
+        return self._merge_subtitle_parts(parts)
+
+    @staticmethod
+    def _merge_subtitle_parts(parts: list[str]) -> str:
+        """Concatenate WebVTT segments, dropping duplicated headers."""
+        if not parts:
+            return ""
+        if len(parts) == 1:
+            return parts[0]
+
+        merged: list[str] = []
+        for index, part in enumerate(parts):
+            text = part.replace("\r\n", "\n").strip("\ufeff\n")
+            if index and text.lstrip().upper().startswith("WEBVTT"):
+                lines = text.split("\n")
+                cursor = 1
+                while cursor < len(lines) and lines[cursor].strip():
+                    cursor += 1
+                text = "\n".join(lines[cursor + 1 :]).strip()
+            if text:
+                merged.append(text)
+        return "\n\n".join(merged)
+
+    @staticmethod
+    def _subtitle_extension(content: str, hint: Any) -> str:
+        if content.lstrip()[:16].upper().startswith("WEBVTT"):
+            return ".vtt"
+        if re.search(r"\d{2}:\d{2}:\d{2},\d{3}\s*-->", content):
+            return ".srt"
+        if "srt" in str(hint or "").lower():
+            return ".srt"
+        return ".vtt"
 
     def _build_options(self, bar_mgr: DownloadBarManager) -> dict[str, Any]:
         stem = os.path.splitext(self.output_path)[0].replace("%", "%%")
@@ -243,7 +551,9 @@ class YTDLP_Downloader:
         }
         is_android = bool(os.environ.get("ANDROID_ARGUMENT"))
         options: dict[str, Any] = {
-            "format": _resolve_format(self.audio_only),
+            "verbose": True,
+            "format": self._format_selector(),
+            "allow_multiple_audio_streams": True,
             "outtmpl": f"{stem}.%(ext)s",
             "noplaylist": True,
             "quiet": True,

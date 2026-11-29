@@ -98,6 +98,9 @@ def download_film(select_title: Entries) -> tuple[str | None, bool] | None:
     format_selection = _resolve_format(select_title.url)
 
     ydl_opts = {
+        "continuedl": False,  # Non riprende i download parziali esistenti
+        "nopart": True,  # Scrive direttamente sul file finale senza usare file .part
+        "overwrites": True,  # Sovrascrive eventuali file residui o corrotti
         "format": format_selection,
         # yt-dlp appends the container extension itself; escape '%' for the template engine
         "outtmpl": os.path.splitext(output_path)[0].replace("%", "%%"),
