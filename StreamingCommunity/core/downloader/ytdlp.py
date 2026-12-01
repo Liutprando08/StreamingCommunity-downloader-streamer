@@ -125,9 +125,6 @@ def _patch_android_ffmpeg(native_dir: str) -> str | None:
         (6, 0) if paths.get(prog) else None,
         {},
     )
-    # Versions/features are cached per executable path at class level.
-    processor._version_cache = {}
-    processor._features_cache = {}
     return ffmpeg_so
 
 
