@@ -32,10 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   yt-dlp, so `check_version` receives a version string), and the DNS cache has
   a short TTL instead of caching addresses for the whole process. yt-dlp is
   pinned to `2026.11.23` in `android/buildozer.spec`.
-- Android downloads no longer delegate AES-128 HLS to the bundled ffmpeg,
-  whose build has no TLS backend. `pycryptodome` is bundled so yt-dlp
-  downloads and decrypts those streams itself over its own TLS stack, and
-  ffmpeg is used only to mux local files.
+- Android AES-128 HLS is delegated to the bundled `ffmpeg`, now linked against
+  OpenSSL with the `https`/`tls` protocols enabled, so it can download and
+  decrypt the playlist itself. `pycryptodome` is no longer bundled: its ctypes
+  backend resolves `PyObject_GetBuffer` through `ctypes.pythonapi` at import
+  time, which raises `AttributeError: undefined symbol` on
+  python-for-android and aborted the whole `yt_dlp` import.
 - Android TLS uses the bundled `certifi` CA file (`SSL_CERT_FILE`) instead of
   disabling certificate verification when `certifi` is unavailable. yt-dlp no
   longer forces `nocheckcertificate`; set `REQUESTS.verify` to `false` in

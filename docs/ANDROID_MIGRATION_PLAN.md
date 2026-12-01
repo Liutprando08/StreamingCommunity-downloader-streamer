@@ -150,7 +150,7 @@ android/                       # NEW: Kivy shell (Phase 7)
 | manga (`zipfile`, `bs4`) | CBZ downloads | unchanged | keep |
 | music (`httpx2` streaming) | track downloads | unchanged | keep |
 | `curl-cffi` | TLS impersonation | optional desktop backend | facade + fallback |
-| `pycryptodome` | AES-128 | AES-128 (+ CENC fallback) | keep |
+| `pycryptodome` | AES-128 | AES-128 via bundled ffmpeg | drop (ctypes/pythonapi breaks on p4a) |
 | `pywidevine` / `pyplayready` | DRM keys | DRM keys | keep |
 | `httpx2` | default HTTP | default HTTP | keep |
 | `ttconv` | subtitle conversion | subtitle conversion | keep |
