@@ -436,10 +436,19 @@ It targets the two clear-HLS services that already use `yt-dlp`:
   `curl_cffi` exceptions.
 - `ConfigManager` honours `STREAMINGCOMMUNITY_HOME` and can seed `Conf/`.
 - `SiteConstant.ROOT_PATH` honours `STREAMINGCOMMUNITY_OUTPUT`.
+- Reproducible build: `android/build_apk.sh` creates the buildozer venv, points
+  pkg-config at an OpenSSL 3 installation (hostpython3 needs `_ssl`; OpenSSL 4
+  breaks CPython 3.11's `_ssl.c`) and rebuilds a hostpython that was left
+  without HTTPS.
+- Bundled arm64 `libffmpeg.so`/`libffprobe.so` (copied by
+  `android/vendor_ffmpeg.py`); `core/downloader/ytdlp.py` patches
+  `FFmpegPostProcessor` for yt-dlp 2026 so HLS video+audio are merged on device.
+- TLS uses the bundled `certifi` CA file (`SSL_CERT_FILE`) because the embedded
+  runtime cannot rely on Android's system store.
 
 ### Deferred (still open in Phases 3–8)
 
-- Foreground service, SAF export, bundled arm64 ffmpeg.
+- Foreground service, SAF export, release signing and on-device validation.
 - DRM services (`crunchyroll`, `mediasetinfinity`, `discovery*`, `raiplay`).
 - Bundled CDM files and `pywidevine`/`pyplayready` on-device validation.
 - Torrent/MEGA gating and the remaining Android UI screens.
