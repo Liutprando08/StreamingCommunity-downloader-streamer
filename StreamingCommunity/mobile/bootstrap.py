@@ -12,16 +12,18 @@ from __future__ import annotations
 import os
 import sys
 
-
-import ssl
-
 try:
     import certifi
+except ImportError:  # pragma: no cover - certifi is part of the Android bundle
+    certifi = None
 
-    os.environ.setdefault("SSL_CERT_FILE", certifi.where())
-    os.environ.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
-except ImportError:
-    ssl._create_default_https_context = ssl._create_unverified_context
+if certifi is not None:
+    _ca_bundle = certifi.where()
+    # httpx2/httpcore2 use SSL_CERT_FILE when present instead of truststore.
+    # truststore relies on the system store, which is not populated for the
+    # embedded Python runtime on Android.
+    os.environ.setdefault("SSL_CERT_FILE", _ca_bundle)
+    os.environ.setdefault("REQUESTS_CA_BUNDLE", _ca_bundle)
 
 APP_NAME = "StreamingCommunity"
 HOME_ENV = "STREAMINGCOMMUNITY_HOME"

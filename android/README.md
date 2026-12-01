@@ -16,6 +16,7 @@ Both are HLS services; the download path is
 main.py                      # Buildozer entry point (repo root)
 android/
   buildozer.spec             # source.dir = .. (packages StreamingCommunity/ + Conf/)
+  build_apk.sh               # reproducible build wrapper (venv + OpenSSL 3)
   kivy_app.py                # Kivy UI (no KivyMD dependency in v1)
   wakelock.py                # optional pyjnius wake lock during downloads
   vendor_ffmpeg.py           # copies an arm64 ffmpeg/ffprobe into libs/
@@ -27,16 +28,32 @@ StreamingCommunity/mobile/
 
 ## Build
 
+The wrapper script prepares the virtualenv, points pkg-config at OpenSSL 3
+(required to build hostpython3 with `_ssl`) and runs buildozer:
+
 ```bash
 # from the repository root
-python -m venv .buildozer-venv
-. .buildozer-venv/bin/activate
-pip install buildozer cython
-cd android
-buildozer -v android debug
+./android/build_apk.sh
 ```
 
 The APK is written to `android/bin/`.
+
+The script exists because stock buildozer fails in two host-side cases:
+
+- python-for-android installs its build requirements with `pip --user`, which
+  is rejected inside a virtualenv. The script sets `VIRTUAL_ENV` and installs
+  everything into its own venv (`android/.buildozer-venv/`).
+- hostpython3 is compiled against the host OpenSSL. OpenSSL 4 changed struct
+  visibility and CPython 3.11's `_ssl.c` no longer compiles, leaving the
+  build-time interpreter without HTTPS. The script finds an OpenSSL 3
+  pkg-config directory (`/usr/lib/openssl-3/pkgconfig` on Arch,
+  `openssl@3` on Homebrew, or the system default on Debian/Ubuntu/Fedora).
+  On Arch install `openssl-3` (`pacman -S openssl-3`); elsewhere set
+  `OPENSSL3_PKGCONFIG=/path/to/openssl3/lib/pkgconfig`.
+
+If a previous build left a hostpython without `_ssl`, the script removes it
+and rebuilds it automatically. To force a different interpreter, set
+`PYTHON_VERSION` (used by `uv`) or `BUILDOZER_VENV`.
 
 Requirements used for v1 are listed in `buildozer.spec`. They include the
 runtime dependencies of `httpx2` (`anyio`, `httpcore2`, `h11`, `truststore`)
@@ -74,12 +91,18 @@ Excluded on purpose:
    arm64.
 4. **Bundled ffmpeg is required for the v1 services.** vixsrc exposes separate
    video and audio renditions, so yt-dlp needs ffmpeg to merge them. Ship an
-   arm64 ffmpeg as `libffmpeg.so` in `jniLibs` and uncomment
-   `android.add_libs_arm64_v8a`; `setup.system.get_ffmpeg_path()` already looks
+   arm64 ffmpeg as `libffmpeg.so` in `jniLibs`; the spec already sets
+   `android.add_libs_arm64_v8a`, and `setup.system.get_ffmpeg_path()` looks
    in the native library directory. Use `python android/vendor_ffmpeg.py
    --ffmpeg <arm64-ffmpeg> --ffprobe <arm64-ffprobe>` to populate
    `android/libs/arm64-v8a/`. Without it, downloads fail with a merge error.
-5. **16 KB page size (Android 15).** Verify the NDK/p4a toolchain alignment
+   The binaries are git-ignored; `build_apk.sh` stops early with instructions
+   if they are missing. Pass `SKIP_FFMPEG_CHECK=1` to build a UI-only APK.
+5. **Certificates come from certifi.** `bootstrap.py` sets `SSL_CERT_FILE` and
+   `REQUESTS_CA_BUNDLE` to the bundled `certifi` CA file before importing
+   httpx2, so the embedded runtime does not depend on Android's system CA
+   store (which `truststore` cannot read here).
+6. **16 KB page size (Android 15).** Verify the NDK/p4a toolchain alignment
    before shipping to Play.
 
 ## Desktop smoke test of the API

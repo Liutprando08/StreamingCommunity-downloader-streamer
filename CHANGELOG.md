@@ -23,6 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Site health is now opened from the home screen with `F3` instead of being listed in the sidebar.
 
 ### Fixed
+- Android builds no longer fail on hosts that ship OpenSSL 4: the new
+  `android/build_apk.sh` prepares the buildozer venv, points pkg-config at
+  OpenSSL 3 for hostpython3 and rebuilds a hostpython that was left without
+  `_ssl`.
+- Android downloads now use the bundled `libffmpeg.so`/`libffprobe.so` through
+  a yt-dlp 2026-compatible post-processor patch, and the DNS cache has a short
+  TTL instead of caching addresses for the whole process.
+- Android TLS uses the bundled `certifi` CA file (`SSL_CERT_FILE`) instead of
+  disabling certificate verification when `certifi` is unavailable.
 - Z-Library searches no longer fail when the configured mirror is behind an
   anti-bot interstitial (HTTP 513): the client probes the known mirrors, keeps
   the session and retries on a healthy one. The TUI now shows the underlying

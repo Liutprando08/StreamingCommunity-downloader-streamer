@@ -1,3 +1,11 @@
+"""Pinned OpenSSL 1.1.1w python-for-android recipe (reference only).
+
+This file is *not* picked up by python-for-android: recipes are only loaded
+from the ``recipes/`` directory.  It is kept as a reference for builds that
+cannot use OpenSSL 3.  The supported build path is ``android/build_apk.sh``,
+which points pkg-config at an OpenSSL 3 installation instead.
+"""
+
 from pythonforandroid.recipes.openssl import OpenSSLRecipe
 
 

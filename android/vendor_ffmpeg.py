@@ -10,8 +10,8 @@ Usage:
     python android/vendor_ffmpeg.py --ffmpeg /path/to/arm64/ffmpeg \
         --ffprobe /path/to/arm64/ffprobe
 
-The files are written to ``android/libs/arm64-v8a/`` (git-ignored). Then
-uncomment ``android.add_libs_arm64_v8a`` in ``android/buildozer.spec``.
+The files are written to ``android/libs/arm64-v8a/`` (git-ignored).
+``android/buildozer.spec`` already references ``libs/arm64-v8a/*.so``.
 """
 
 from __future__ import annotations
@@ -53,8 +53,8 @@ def main(argv: list[str] | None = None) -> int:
     for path in written:
         print(f"vendored: {path}")
     print(
-        "\nNext: uncomment `android.add_libs_arm64_v8a = libs/arm64-v8a/libffmpeg.so`"
-        "\n(and the ffprobe line) in android/buildozer.spec."
+        "\nNext: rebuild the APK with ./android/build_apk.sh"
+        "\n(the spec already packages android/libs/arm64-v8a/*.so)."
     )
     return 0
 

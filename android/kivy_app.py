@@ -6,38 +6,14 @@ the yt-dlp download engine, so the app only needs a thin UI on top of
 """
 
 from __future__ import annotations
-import sys
-import importlib.abc
-
-
-class _BlockCryptodome(importlib.abc.MetaPathFinder):
-    def find_spec(self, fullname, path, target=None):
-        if fullname == "Cryptodome" or fullname.startswith("Cryptodome."):
-            raise ModuleNotFoundError(f"No module named '{fullname}'")
-        return None
-
-
-sys.meta_path.insert(0, _BlockCryptodome())
 
 import os
+import socket
 import threading
+import time
 import traceback
 import uuid
-import socket
 
-# --- ATTIVAZIONE CACHE DNS GLOBALE PER ANDROID ---
-_orig_getaddrinfo = socket.getaddrinfo
-_dns_cache: dict[tuple, list] = {}
-
-
-def _cached_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
-    key = (host, port, family, type, proto, flags)
-    if key not in _dns_cache:
-        _dns_cache[key] = _orig_getaddrinfo(host, port, family, type, proto, flags)
-    return _dns_cache[key]
-
-
-socket.getaddrinfo = _cached_getaddrinfo
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
@@ -52,6 +28,34 @@ from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 
 from wakelock import WakeLock
+
+# yt-dlp/pycryptodomex are intentionally not bundled: Android builds use the
+# pure-Python AES fallback.  Do not import ``Cryptodome`` here either.
+#
+# Android's DNS resolver can be slow when the same host is resolved many
+# times during a download.  Cache successful lookups for a short TTL instead
+# of for the whole process lifetime.
+_DNS_TTL = 60.0
+_orig_getaddrinfo = socket.getaddrinfo
+_dns_cache: dict[tuple, tuple[float, list]] = {}
+_dns_lock = threading.Lock()
+
+
+def _cached_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    key = (host, port, family, type, proto, flags)
+    now = time.monotonic()
+    with _dns_lock:
+        cached = _dns_cache.get(key)
+        if cached is not None and now - cached[0] < _DNS_TTL:
+            return cached[1]
+
+    result = _orig_getaddrinfo(host, port, family, type, proto, flags)
+    with _dns_lock:
+        _dns_cache[key] = (now, result)
+    return result
+
+
+socket.getaddrinfo = _cached_getaddrinfo
 
 # ``prepare`` must run before importing anything that instantiates ConfigManager.
 from StreamingCommunity.mobile import bootstrap

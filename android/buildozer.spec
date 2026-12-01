@@ -22,6 +22,9 @@ version = 0.1.0
 requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.0,httpx2,httpcore2,anyio,h11,truststore,typing-extensions,bs4,beautifulsoup4,soupsieve,rich,markdown-it-py,mdurl,pygments,unidecode,pathvalidate,ua-generator,jsbeautifier,editorconfig,ttconv,yt-dlp,requests,certifi,urllib3,idna,charset-normalizer,pyjnius
 # ── Android ───────────────────────────────────────────────────────────────
 
+# arm64 ffmpeg/ffprobe are packaged as lib*.so and extracted from the APK.
+# The binaries are not committed: populate android/libs/arm64-v8a/ with
+# ``python android/vendor_ffmpeg.py --ffmpeg ... --ffprobe ...`` first.
 android.add_libs_arm64_v8a = libs/arm64-v8a/*.so
 android.manifest.extract_native_libs = true
 orientation = portrait
@@ -33,8 +36,6 @@ android.ndk = 25b
 android.archs = arm64-v8a
 android.accept_sdk_license = True
 android.allow_backup = True
-# Uncomment when a bundled ffmpeg is added (see README).
-# android.add_libs_arm64_v8a = libs/arm64-v8a/libffmpeg.so,libs/arm64-v8a/libffprobe.so
 
 # ── p4a / buildozer ───────────────────────────────────────────────────────
 p4a.branch = master

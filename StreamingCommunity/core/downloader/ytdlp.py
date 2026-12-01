@@ -33,7 +33,6 @@ SKIP_DOWNLOAD = config_manager.config.get_bool("DOWNLOAD", "skip_download")
 REFRESH_RETRIES = config_manager.config.get_int(
     "DOWNLOAD", "hls_refresh_retry", default=3
 )
-DEFAULT_FORMAT = "bv*+ba/b"
 logger = logging.getLogger(__name__)
 
 
@@ -96,56 +95,60 @@ def _proxy() -> str | None:
     return proxies.get("https") or proxies.get("http") or None
 
 
+def _patch_android_ffmpeg(native_dir: str) -> str | None:
+    """Point yt-dlp at the APK's ``libffmpeg.so`` / ``libffprobe.so``.
+
+    yt-dlp looks for executables named ``ffmpeg``/``ffprobe``.  Android stores
+    native libraries in ``nativeLibraryDir`` with a ``lib*.so`` name, so the
+    post-processor is patched to return the real paths and to skip probing
+    the binaries (they are valid ELF executables, but launching them during
+    import would be slow and may race with the extraction).
+    """
+    ffmpeg_so = os.path.join(native_dir, "libffmpeg.so")
+    if not os.path.isfile(ffmpeg_so):
+        return None
+
+    ffprobe_so = os.path.join(native_dir, "libffprobe.so")
+    paths = {"ffmpeg": ffmpeg_so}
+    if os.path.isfile(ffprobe_so):
+        paths["ffprobe"] = ffprobe_so
+
+    try:
+        from yt_dlp.postprocessor import ffmpeg as ytdlp_ffmpeg
+    except Exception:
+        # Older/newer yt-dlp layouts: fall back to ffmpeg_location below.
+        return ffmpeg_so
+
+    processor = ytdlp_ffmpeg.FFmpegPostProcessor
+    processor._determine_executables = lambda self: dict(paths)
+    processor._get_ffmpeg_version = lambda self, prog: (
+        (6, 0) if paths.get(prog) else None,
+        {},
+    )
+    # Versions/features are cached per executable path at class level.
+    processor._version_cache = {}
+    processor._features_cache = {}
+    return ffmpeg_so
+
+
 def _ffmpeg_path() -> str | None:
-    if "ANDROID_ARGUMENT" in os.environ:
+    if os.environ.get("ANDROID_ARGUMENT"):
         try:
             from jnius import autoclass
-            import yt_dlp.postprocessor.ffmpeg as ytdlp_ffmpeg
 
-            PythonActivity = autoclass("org.kivy.android.PythonActivity")
-            native_dir = PythonActivity.mActivity.getApplicationInfo().nativeLibraryDir
+            activity = autoclass("org.kivy.android.PythonActivity").mActivity
+            native_dir = activity.getApplicationInfo().nativeLibraryDir
+            patched = _patch_android_ffmpeg(native_dir)
 
-            ffmpeg_so = os.path.join(native_dir, "libffmpeg.so")
-            ffprobe_so = os.path.join(native_dir, "libffprobe.so")
-            has_ffprobe = os.path.exists(ffprobe_so)
-
-            if os.path.exists(ffmpeg_so):
+            if patched:
+                current = os.environ.get("LD_LIBRARY_PATH")
                 os.environ["LD_LIBRARY_PATH"] = (
-                    f"{native_dir}:{os.environ.get('LD_LIBRARY_PATH', '')}"
+                    f"{native_dir}{os.pathsep}{current}" if current else native_dir
                 )
-
-                paths_dict = {
-                    "ffmpeg": ffmpeg_so,
-                    "ffprobe": ffprobe_so if has_ffprobe else None,
-                }
-
-                def _android_determine(self):
-                    self._paths = paths_dict
-
-                FFPP = ytdlp_ffmpeg.FFmpegPostProcessor
-                FFPP._paths = paths_dict
-                FFPP._features = {}
-                FFPP._determine_executables = _android_determine
-                FFPP.basename = property(lambda self: "ffmpeg")
-                FFPP.probe_basename = property(
-                    lambda self: "ffprobe" if has_ffprobe else None
-                )
-                FFPP.executable = property(lambda self: ffmpeg_so)
-                FFPP.probe_executable = property(
-                    lambda self: ffprobe_so if has_ffprobe else None
-                )
-                FFPP.available = property(lambda self: True)
-                FFPP.probe_available = property(lambda self: has_ffprobe)
-                FFPP.check_version = lambda self: True
-                ytdlp_ffmpeg._get_ffmpeg_version = lambda prog: (6, 0)
-
-                print(f"[FFMPEG DEBUG] Patch totale applicata a: {ffmpeg_so}")
-                return native_dir
-            else:
-                print(f"[FFMPEG DEBUG] libffmpeg.so non trovato in {native_dir}")
-
-        except Exception as e:
-            print(f"[FFMPEG DEBUG] Eccezione Android: {e}")
+                return patched
+            logger.warning("libffmpeg.so not found in %s", native_dir)
+        except Exception:
+            logger.exception("failed to configure the bundled ffmpeg")
 
     try:
         from StreamingCommunity.setup import get_ffmpeg_path

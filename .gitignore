@@ -60,7 +60,9 @@ PLAN.md
 
 # Android build artifacts and vendored binaries
 android/.buildozer/
+android/.buildozer-venv/
 android/bin/
 android/libs/
-android/build.log
+android/*.log
+android/running
 
