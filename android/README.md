@@ -20,6 +20,7 @@ android/
   kivy_app.py                # Kivy UI (no KivyMD dependency in v1)
   wakelock.py                # optional pyjnius wake lock during downloads
   vendor_ffmpeg.py           # copies an arm64 ffmpeg/ffprobe into libs/
+  openssl_recipe_pinned.py   # reference OpenSSL 1.1.1w recipe (not loaded)
   README.md
 StreamingCommunity/mobile/
   bootstrap.py               # sets STREAMINGCOMMUNITY_HOME before ConfigManager loads
