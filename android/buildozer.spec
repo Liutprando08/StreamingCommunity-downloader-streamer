@@ -18,8 +18,10 @@ version = 0.1.0
 # v1 targets the clear HLS services (StreamingCommunity / Altadefinizione).
 # curl-cffi, textual and the legacy DRM binaries are deliberately excluded:
 # they are native/desktop-only.
+# yt-dlp is pinned: the Android ffmpeg patch relies on its FFmpegPostProcessor
+# API (``_determine_executables`` and version probing).
 
-requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.0,httpx2,httpcore2,anyio,h11,truststore,typing-extensions,bs4,beautifulsoup4,soupsieve,rich,markdown-it-py,mdurl,pygments,unidecode,pathvalidate,ua-generator,jsbeautifier,editorconfig,ttconv,yt-dlp,requests,certifi,urllib3,idna,charset-normalizer,pyjnius
+requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.0,httpx2,httpcore2,anyio,h11,truststore,typing-extensions,bs4,beautifulsoup4,soupsieve,rich,markdown-it-py,mdurl,pygments,unidecode,pathvalidate,ua-generator,jsbeautifier,editorconfig,ttconv,yt-dlp==2026.11.23,requests,certifi,urllib3,idna,charset-normalizer,pyjnius
 # ── Android ───────────────────────────────────────────────────────────────
 
 # arm64 ffmpeg/ffprobe are packaged as lib*.so and extracted from the APK.

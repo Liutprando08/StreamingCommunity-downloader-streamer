@@ -100,9 +100,9 @@ def _patch_android_ffmpeg(native_dir: str) -> str | None:
 
     yt-dlp looks for executables named ``ffmpeg``/``ffprobe``.  Android stores
     native libraries in ``nativeLibraryDir`` with a ``lib*.so`` name, so the
-    post-processor is patched to return the real paths and to skip probing
-    the binaries (they are valid ELF executables, but launching them during
-    import would be slow and may race with the extraction).
+    post-processor is patched to return the real paths.  Version and feature
+    detection is left to yt-dlp: it runs ``<path> -bsfs`` once and expects the
+    version as a string, so overriding it would break ``check_version``.
     """
     ffmpeg_so = os.path.join(native_dir, "libffmpeg.so")
     if not os.path.isfile(ffmpeg_so):
@@ -121,10 +121,19 @@ def _patch_android_ffmpeg(native_dir: str) -> str | None:
 
     processor = ytdlp_ffmpeg.FFmpegPostProcessor
     processor._determine_executables = lambda self: dict(paths)
-    processor._get_ffmpeg_version = lambda self, prog: (
-        (6, 0) if paths.get(prog) else None,
-        {},
-    )
+
+    if "ffprobe" not in paths:
+        # yt-dlp would call the original method with ``path=None`` and crash
+        # inside ``Popen``; report the probe as unavailable instead.
+        original_get_version = processor._get_ffmpeg_version
+
+        def _get_ffmpeg_version(self, prog):
+            if prog not in paths:
+                return None, {}
+            return original_get_version(self, prog)
+
+        processor._get_ffmpeg_version = _get_ffmpeg_version
+
     return ffmpeg_so
 
 
@@ -605,7 +614,6 @@ class YTDLP_Downloader:
                 print(f"[yt-dlp ERROR] {msg}")
 
         options["logger"] = _YtdlpLogger()
-        options["nocheckcertificate"] = True
         return options
 
     def _progress_hook(self, bar_mgr: DownloadBarManager, data: dict[str, Any]) -> None:
