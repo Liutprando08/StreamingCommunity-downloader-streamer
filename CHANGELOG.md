@@ -27,11 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `android/build_apk.sh` prepares the buildozer venv, points pkg-config at
   OpenSSL 3 for hostpython3 and rebuilds a hostpython that was left without
   `_ssl`.
-- Android downloads now use the bundled `libffmpeg.so`/`libffprobe.so` through
-  a yt-dlp 2026-compatible post-processor patch (version detection is left to
+- Android downloads use the bundled `libffmpeg.so`/`libffprobe.so` through a
+  yt-dlp 2026-compatible post-processor patch (version detection is left to
   yt-dlp, so `check_version` receives a version string), and the DNS cache has
   a short TTL instead of caching addresses for the whole process. yt-dlp is
   pinned to `2026.11.23` in `android/buildozer.spec`.
+- Android downloads no longer delegate AES-128 HLS to the bundled ffmpeg,
+  whose build has no TLS backend. `pycryptodome` is bundled so yt-dlp
+  downloads and decrypts those streams itself over its own TLS stack, and
+  ffmpeg is used only to mux local files.
 - Android TLS uses the bundled `certifi` CA file (`SSL_CERT_FILE`) instead of
   disabling certificate verification when `certifi` is unavailable. yt-dlp no
   longer forces `nocheckcertificate`; set `REQUESTS.verify` to `false` in

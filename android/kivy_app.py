@@ -29,8 +29,8 @@ from kivy.uix.textinput import TextInput
 
 from wakelock import WakeLock
 
-# yt-dlp/pycryptodomex are intentionally not bundled: Android builds use the
-# pure-Python AES fallback.  Do not import ``Cryptodome`` here either.
+# yt-dlp uses pycryptodome's AES to decrypt AES-128 HLS segments.  The bundled
+# ffmpeg has no TLS backend, so it must only be used for local muxing.
 #
 # Android's DNS resolver can be slow when the same host is resolved many
 # times during a download.  Cache successful lookups for a short TTL instead

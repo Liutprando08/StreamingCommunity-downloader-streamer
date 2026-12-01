@@ -99,6 +99,12 @@ Excluded on purpose:
    `android/libs/arm64-v8a/`. Without it, downloads fail with a merge error.
    The binaries are git-ignored; `build_apk.sh` stops early with instructions
    if they are missing. Pass `SKIP_FFMPEG_CHECK=1` to build a UI-only APK.
+   ffmpeg is only used to mux local files. The vendored build has no TLS
+   backend (`--enable-protocol=file,http,tcp,crypto`), so it cannot open an
+   `https://` playlist. AES-128 HLS is downloaded and decrypted by yt-dlp
+   itself using `pycryptodome` (`Crypto.Cipher.AES`), which is part of the
+   requirements; do not remove it or yt-dlp will delegate the download to
+   ffmpeg and fail.
 5. **Certificates come from certifi.** `bootstrap.py` sets `SSL_CERT_FILE` and
    `REQUESTS_CA_BUNDLE` to the bundled `certifi` CA file before importing
    httpx2, so the embedded runtime does not depend on Android's system CA
