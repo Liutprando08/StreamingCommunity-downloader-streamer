@@ -83,4 +83,5 @@ def download_mp4(
         url=url,
         output_path=output_path,
         headers=headers,
+        is_hls=False,
     ).start()

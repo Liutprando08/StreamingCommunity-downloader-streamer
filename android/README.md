@@ -108,6 +108,10 @@ Excluded on purpose:
    Build it statically (`-L` pointing at a directory that only holds
    `libssl.a`/`libcrypto.a`): ffmpeg is exec'd as a separate process, so a
    `NEEDED libssl.so` may not resolve at runtime.
+   ffmpeg 7.1 enables `extension_picky` by default, which rejects vixsrc's
+   MPEG-TS segments because their URLs end in `.html`. `ytdlp.py` therefore
+   passes `-extension_picky 0` for HLS inputs on Android; keep that flag in
+   sync with the vendored ffmpeg (it exists since 7.1).
 5. **Certificates come from certifi.** `bootstrap.py` sets `SSL_CERT_FILE` and
    `REQUESTS_CA_BUNDLE` to the bundled `certifi` CA file before importing
    httpx2, so the embedded runtime does not depend on Android's system CA

@@ -38,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   backend resolves `PyObject_GetBuffer` through `ctypes.pythonapi` at import
   time, which raises `AttributeError: undefined symbol` on
   python-for-android and aborted the whole `yt_dlp` import.
+- Android HLS downloads no longer fail with `ffmpeg exited with code 183`.
+  ffmpeg 7.1 leaves `extension_picky` enabled by default and rejects vixsrc's
+  MPEG-TS segments because their URLs end in `.html`; yt-dlp now passes
+  `-extension_picky 0` for HLS inputs. ffmpeg is also no longer started with
+  `-loglevel quiet` on Android, and its stderr is mirrored to a file so the
+  next failure reports the actual reason instead of only an exit code.
 - Android TLS uses the bundled `certifi` CA file (`SSL_CERT_FILE`) instead of
   disabling certificate verification when `certifi` is unavailable. yt-dlp no
   longer forces `nocheckcertificate`; set `REQUESTS.verify` to `false` in

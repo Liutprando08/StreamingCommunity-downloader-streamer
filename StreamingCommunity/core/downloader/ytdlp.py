@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import tempfile
 from typing import Any, Callable
 from urllib.parse import urljoin
 
@@ -137,6 +138,86 @@ def _patch_android_ffmpeg(native_dir: str) -> str | None:
     return ffmpeg_so
 
 
+# Android: the app process has no usable stderr for child processes.  Python's
+# streams are redirected to logcat by python-for-android, but ffmpeg inherits
+# the raw file descriptor, which points at /dev/null.  Without this capture a
+# failing ffmpeg only reports an exit code and the reason (TLS error, HTTP 403,
+# unrecognised playlist...) is lost.
+ANDROID_FFMPEG_STDERR = os.path.join(
+    os.environ.get("ANDROID_PRIVATE") or tempfile.gettempdir(),
+    "ytdlp-ffmpeg-stderr.log",
+)
+
+
+def _reset_ffmpeg_stderr_log() -> None:
+    try:
+        with open(ANDROID_FFMPEG_STDERR, "wb"):
+            pass
+    except OSError:
+        pass
+
+
+def _install_ffmpeg_stderr_capture() -> None:
+    """Mirror the stderr of yt-dlp's external downloaders into a file."""
+    from yt_dlp.downloader import external
+
+    if getattr(external.Popen, "_sc_captures_stderr", False):
+        return
+
+    base_popen = external.Popen
+
+    class _CapturingPopen(base_popen):  # type: ignore[misc, valid-type]
+        _sc_captures_stderr = True
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._sc_stderr_handle = None
+            if kwargs.get("stderr") is None:
+                try:
+                    self._sc_stderr_handle = open(
+                        ANDROID_FFMPEG_STDERR, "ab", buffering=0
+                    )
+                    kwargs["stderr"] = self._sc_stderr_handle
+                except OSError:
+                    self._sc_stderr_handle = None
+            super().__init__(*args, **kwargs)
+
+        def _sc_close_stderr(self) -> None:
+            handle, self._sc_stderr_handle = self._sc_stderr_handle, None
+            if handle is not None:
+                handle.close()
+
+        def wait(self, *args: Any, **kwargs: Any) -> Any:
+            try:
+                return super().wait(*args, **kwargs)
+            finally:
+                self._sc_close_stderr()
+
+        def communicate(self, *args: Any, **kwargs: Any) -> Any:
+            try:
+                return super().communicate(*args, **kwargs)
+            finally:
+                self._sc_close_stderr()
+
+        def __exit__(self, *exc_info: Any) -> Any:
+            try:
+                return super().__exit__(*exc_info)
+            finally:
+                self._sc_close_stderr()
+
+    external.Popen = _CapturingPopen
+
+
+def _dump_ffmpeg_stderr(limit: int = 40) -> None:
+    """Print the tail of the captured ffmpeg output (logcat on Android)."""
+    try:
+        with open(ANDROID_FFMPEG_STDERR, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().splitlines()[-limit:]
+    except OSError:
+        return
+    for line in lines:
+        print(f"[ffmpeg] {line}")
+
+
 def _ffmpeg_path() -> str | None:
     if os.environ.get("ANDROID_ARGUMENT"):
         try:
@@ -181,11 +262,13 @@ class YTDLP_Downloader:
         playlist_resolver: Callable[[], str | None] | None = None,
         download_id: str | None = None,
         site_name: str | None = None,
+        is_hls: bool = True,
     ):
         self.url = str(url).strip()
         self.playlist_resolver = playlist_resolver
         self.custom_headers = headers if headers is not None else get_headers()
         self.audio_only = audio_only
+        self.is_hls = is_hls
 
         if not output_path:
             output_path = f"download.{EXTENSION_OUTPUT}"
@@ -247,6 +330,8 @@ class YTDLP_Downloader:
 
             except DownloadError as exc:
                 reason = str(exc) or exc.__class__.__name__
+                if os.environ.get("ANDROID_ARGUMENT"):
+                    _dump_ffmpeg_stderr()
                 if self.playlist_resolver is not None and attempts <= REFRESH_RETRIES:
                     fresh = self._resolve_fresh_playlist()
                     if fresh and fresh != self.url:
@@ -283,6 +368,12 @@ class YTDLP_Downloader:
         return final_path, False
 
     def _download_once(self) -> None:
+        if os.environ.get("ANDROID_ARGUMENT"):
+            _reset_ffmpeg_stderr_log()
+            try:
+                _install_ffmpeg_stderr_capture()
+            except Exception:
+                logger.debug("ffmpeg stderr capture unavailable", exc_info=True)
         with DownloadBarManager(self.download_id) as bar_mgr:
             bar_mgr.add_prebuilt_tasks([("video", "Video")])
             with yt_dlp.YoutubeDL(self._build_options(bar_mgr)) as ydl:  # type: ignore[arg-type]
@@ -565,7 +656,13 @@ class YTDLP_Downloader:
             "allow_multiple_audio_streams": True,
             "outtmpl": f"{stem}.%(ext)s",
             "noplaylist": True,
-            "quiet": True,
+            # yt-dlp maps ``quiet`` to ffmpeg's ``-loglevel quiet``.  On Android
+            # that silences the only explanation we would ever get for a failed
+            # external download (exit code 183 is AVERROR_INVALIDDATA, i.e. "no
+            # clue" without ffmpeg's stderr).  Keep yt-dlp's own output quiet via
+            # the logger, but let ffmpeg log (verbose, since ``verbose`` below
+            # is enabled) into the stderr capture.
+            "quiet": not is_android,
             "no_warnings": True,
             "noprogress": True,
             "retries": max(1, _cfg_int("DOWNLOAD", "retry_count", 30)),
@@ -586,6 +683,18 @@ class YTDLP_Downloader:
             if user_agent:
                 options["user_agent"] = user_agent
 
+        if is_android and self.is_hls:
+            # ffmpeg >= 7.1 enables ``extension_picky`` by default and rejects
+            # HLS segments whose URL does not look like a media file.  The
+            # vixsrc CDN serves MPEG-TS behind ``.../0000-0500.html`` URLs, so
+            # ffmpeg aborts with AVERROR_INVALIDDATA (exit code 183).  Disable
+            # the heuristic for every input; it is an HLS-demuxer option only.
+            picky_off = ["-extension_picky", "0"]
+            options["external_downloader_args"] = {
+                "ffmpeg_i1": list(picky_off),
+                "ffmpeg_i": list(picky_off),
+            }
+
         if not self.audio_only:
             # Force the requested container even for single-format HLS streams.
             options["merge_output_format"] = self.output_ext
@@ -604,7 +713,11 @@ class YTDLP_Downloader:
 
         class _YtdlpLogger:
             def debug(self, msg: str) -> None:
-                if not msg.startswith("[debug] "):
+                # Keep the external-downloader command line: it carries the URL
+                # handed to ffmpeg, which is what we need to diagnose failures.
+                if msg.startswith("[debug] ffmpeg command line"):
+                    print(f"[yt-dlp] {msg}")
+                elif not msg.startswith("[debug] "):
                     print(f"[yt-dlp] {msg}")
 
             def warning(self, msg: str) -> None:

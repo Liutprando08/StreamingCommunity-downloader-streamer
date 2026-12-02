@@ -155,14 +155,15 @@ fi
 # 4. Build
 # ---------------------------------------------------------------------------
 # python-for-android creates a throwaway venv for the pure-Python install step
-# and upgrades pip inside it.  An interrupted upgrade leaves pip half
-# overwritten (two pip-*.dist-info directories) and the next build dies with
-# "ImportError: cannot import name ... from pip._internal.cli.spinners".
-# Drop such a venv so p4a recreates it from scratch.
+# and upgrades pip inside it.  Re-creating that venv over an existing one can
+# mix the two pip versions (the old ``pip-*.dist-info`` survives while the
+# files are overwritten) and the build dies with "ImportError: cannot import
+# name ... from pip._internal.cli.spinners".  Always drop the venv: p4a
+# recreates it in a second, and that is the only state it expects.
 PYMOD_VENVS=("$ANDROID_DIR"/.buildozer/android/platform/build-*/build/venv)
 for PYMOD_VENV in "${PYMOD_VENVS[@]}"; do
-    if [ -d "$PYMOD_VENV" ] && ! "$PYMOD_VENV/bin/python" -m pip --version >/dev/null 2>&1; then
-        log "removing broken p4a pip venv at $PYMOD_VENV"
+    if [ -d "$PYMOD_VENV" ]; then
+        log "removing p4a pip venv at $PYMOD_VENV"
         rm -rf "$PYMOD_VENV"
     fi
 done
