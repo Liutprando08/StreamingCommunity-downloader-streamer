@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Android downloads are now published to shared storage:
+  `Movies/StreamingCommunity/Movie/<Title>/` for films and
+  `Movies/StreamingCommunity/Serie/<Title>/Sxx/` for episodes. The export uses
+  `MediaStore` on Android 10+ (no permission, visible in the gallery) and a
+  direct copy with `WRITE_EXTERNAL_STORAGE` on older releases. Subtitle
+  sidecars are exported too; `OUTPUT.export_to_shared` and
+  `OUTPUT.export_move` control the behaviour.
 - Android v1 Kivy shell (`android/`) for the clear-HLS services that already use
   `yt-dlp`: StreamingCommunity and Altadefinizione, with search, seasons/episodes,
   progress and cancel.

@@ -86,6 +86,30 @@ def _ffmpeg_hint() -> str:
     return "ATTENZIONE: ffmpeg non trovato (serve per unire video e audio)"
 
 
+def _request_storage_permission() -> None:
+    """Ask for WRITE_EXTERNAL_STORAGE on Android 9 and older.
+
+    Android 10+ exports through MediaStore, which needs no permission.  On
+    older releases the fallback copies into /sdcard/Movies directly.
+    """
+    try:
+        from jnius import autoclass
+
+        if int(autoclass("android.os.Build$VERSION").SDK_INT) >= 29:
+            return
+        from android.permissions import Permission, request_permissions
+
+        request_permissions([Permission.WRITE_EXTERNAL_STORAGE])
+    except Exception:
+        pass
+
+
+def _destination_hint() -> str:
+    if os.environ.get("ANDROID_ARGUMENT"):
+        return "Movies/StreamingCommunity"
+    return PATHS["output"]
+
+
 class SearchResultButton(Button):
     def __init__(self, entry: dict, on_pick, **kwargs):
         super().__init__(**kwargs)
@@ -166,7 +190,7 @@ class MobileRoot(BoxLayout):
         self.add_widget(row)
 
         self.status = Label(
-            text=f"{_ffmpeg_hint()} · Cartella: {PATHS['output']}",
+            text=f"{_ffmpeg_hint()} · Cartella: {_destination_hint()}",
             size_hint_y=None,
             height=dp(40),
             font_size="12sp",
@@ -418,8 +442,16 @@ class MobileRoot(BoxLayout):
 
         if result.get("success"):
             self.progress.value = 100
-            self.progress_label.text = f"Completato: {result.get('path')}"
-            self._set_status(f"Salvato in {result.get('path')}")
+            path = result.get("path")
+            if os.environ.get("ANDROID_ARGUMENT") and not result.get("exported"):
+                self.progress_label.text = f"Completato (memoria privata): {path}"
+                self._set_status(
+                    "File salvato nella memoria privata: esportazione in "
+                    "Movies/StreamingCommunity non riuscita"
+                )
+            else:
+                self.progress_label.text = f"Completato: {path}"
+                self._set_status(f"Salvato in {path}")
         else:
             self.progress_label.text = f"Fallito: {result.get('error') or 'errore'}"
             self._set_status(f"Download fallito: {result.get('error') or 'errore'}")
@@ -456,6 +488,7 @@ class StreamingCommunityMobileApp(App):
 
     def build(self):
         Window.clearcolor = (0.08, 0.08, 0.1, 1)
+        _request_storage_permission()
         self.root_widget = MobileRoot()
         return self.root_widget
 

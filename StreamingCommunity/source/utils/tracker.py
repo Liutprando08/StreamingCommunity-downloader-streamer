@@ -270,6 +270,12 @@ class DownloadTracker(metaclass=SingletonMeta):
                 for item in reversed(self.history):
                     if item.get("id") == download_id:
                         if item.get("status") != "timed_out":
+                            # A later stage (e.g. the Android shared-storage
+                            # export) may report the final public path after
+                            # the downloader already closed the entry.
+                            if path is not None:
+                                item["path"] = path
+                                self._persist_history_entry(item)
                             return
                         dl = item
                         found_in_history = True

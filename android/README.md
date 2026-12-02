@@ -85,8 +85,14 @@ Excluded on purpose:
 1. **No foreground service yet.** Downloads run in a Python thread; Android may
    kill the process when the app is backgrounded for long. Add
    `FOREGROUND_SERVICE`/`FOREGROUND_SERVICE_DATA_SYNC` + a pyjnius service.
-2. **Private storage only.** Files are saved under the app private directory.
-   SAF (`DocumentFile`) export to a user-selected tree is the next step.
+2. **Shared storage is handled by an export step.** Downloads still run in the
+   app private directory (ffmpeg needs a normal filesystem), then the finished
+   file is moved to `Movies/StreamingCommunity/Movie/...` or
+   `Movies/StreamingCommunity/Serie/...` through `MediaStore` on Android 10+,
+   or a direct copy with `WRITE_EXTERNAL_STORAGE` on older releases. Disable
+   it with `OUTPUT.export_to_shared = false`; keep the private copy with
+   `OUTPUT.export_move = false`. SAF export to a user-selected tree (SD card)
+   is still a future step.
 3. **No DRM services.** `crunchyroll`, `mediasetinfinity`, `discovery*`,
    `raiplay` remain desktop-only until the ffmpeg CENC path is validated on
    arm64.

@@ -240,6 +240,21 @@ def download(
         elif result is None:
             error = "No downloadable stream found"
 
+    # Android keeps downloads in the private directory (needed by ffmpeg);
+    # move the finished file into Movies/StreamingCommunity so it is visible
+    # to file managers and the gallery.  On failure the private copy is kept.
+    exported = False
+    if success and path:
+        try:
+            from StreamingCommunity.mobile.export import publish_download
+
+            published = publish_download(path)
+        except Exception:
+            published = None
+        if published:
+            path = published
+            exported = True
+
     # yt-dlp already closes the tracker entry; this is a no-op in that case.
     download_tracker.complete_download(
         download_id,
@@ -255,6 +270,7 @@ def download(
                 "download_id": download_id,
                 "success": success,
                 "path": path,
+                "exported": exported,
                 "error": error,
             }
         )
@@ -263,6 +279,7 @@ def download(
         "download_id": download_id,
         "success": success,
         "path": path,
+        "exported": exported,
         "stopped": stopped,
         "error": error,
     }
