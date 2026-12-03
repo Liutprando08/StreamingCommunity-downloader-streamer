@@ -44,6 +44,7 @@ FALLBACK_URLS: dict[str, str] = {
     "nove": "https://www.nove.tv",
     "homegardentv": "https://www.homegardentv.it",
     "zlibrary": "https://z-lib.gd",
+    "waves": "https://www.1waves.gd",
 }
 
 # A health check should fail fast: waiting for the normal request timeout on

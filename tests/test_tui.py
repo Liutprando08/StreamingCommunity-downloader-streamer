@@ -1196,6 +1196,7 @@ class TestMusicProviders(unittest.TestCase):
             [
                 "Streamingcommunity",
                 "Altadefinizione",
+                "1Waves",
                 "Animeunity",
                 "AnimeWorld",
                 "MangaWorld",
@@ -1215,7 +1216,7 @@ class TestMusicProviders(unittest.TestCase):
         )
         self.assertEqual(
             [p.name for p in registry.by_flow("atomic")],
-            ["Torrent", "YouTube", "MostraGuarda", "Ipersphera", "HD4ME"],
+            ["Z-Library", "Torrent", "YouTube", "MostraGuarda", "Ipersphera", "HD4ME"],
         )
         self.assertEqual([p.name for p in registry.by_flow("music")],
                          ["Musicmp3", "Goldenmp3", "Monochrome"])
@@ -1274,6 +1275,7 @@ class TestProviderRegistry(unittest.TestCase):
         self.assertEqual(
             sorted(p.name for p in registry.all()),
             [
+                "1Waves",
                 "Altadefinizione",
                 "AnimeWorld",
                 "Animeunity",

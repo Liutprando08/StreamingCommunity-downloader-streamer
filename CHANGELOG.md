@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Z-Library book service (CLI site 26, TUI `Libri` sector) backed by the vendored
   `StreamingCommunity.zlib_engine`, with an atomic book queue kind, progress and
   cancel bridging, and credentials from `Conf/login.json`.
+- 1Waves service (CLI site 27, TUI `Film/Serie` sector): TMDB-backed search and
+  seasons from `1waves.gd`, playback resolved through Vidrock.
 
 ### Changed
 - Site health is now opened from the home screen with `F3` instead of being listed in the sidebar.

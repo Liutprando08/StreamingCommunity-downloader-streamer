@@ -180,6 +180,16 @@ def download_manga(
         console.print(
             f"[red]No volumes/chapters found for {getattr(select_title, 'name', '?')}"
         )
+        detail = getattr(scraper, "last_error", None)
+        page_url = getattr(select_title, "url", None)
+        if detail:
+            console.print(f"[yellow]Reason:[/] {detail}")
+        if page_url:
+            console.print(f"[dim]Page: {page_url}[/]")
+        elif not detail:
+            console.print(
+                "[dim]The search result has no page URL; try searching again.[/]"
+            )
         return None
 
     manga_name = getattr(select_title, "name", None) or "Manga"

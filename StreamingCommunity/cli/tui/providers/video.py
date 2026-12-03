@@ -93,6 +93,12 @@ def _description_altadefinizione(entry: Any) -> str | None:
     return service.get_full_description(entry)
 
 
+def _scraper_waves(entry: Any) -> Any:
+    from StreamingCommunity.services.waves.scrapper import GetSerieInfo
+
+    return GetSerieInfo(entry.tmdb_id or entry.id, entry.name, url=entry.url)
+
+
 def _description_hd4me(entry: Any) -> str | None:
     import StreamingCommunity.services.hd4me as service
 
@@ -349,6 +355,22 @@ _VIDEO_SPECS: tuple[VideoSpec, ...] = (
         series_test=_type_in(_SERIES_TYPES),
         new_scraper=_scraper_altadefinizione,
         description=_description_altadefinizione,
+    ),
+    VideoSpec(
+        name="1Waves",
+        alias="waves",
+        module="waves",
+        category="Film_Serie",
+        supports_streaming=True,
+        downloads_films=True,
+        columns=(
+            ("Nome", "name"),
+            ("Tipo", "type"),
+            ("Anno", "year"),
+            ("TMDB", "tmdb_id"),
+        ),
+        series_test=_type_in(_SERIES_TYPES),
+        new_scraper=_scraper_waves,
     ),
     VideoSpec(
         name="Animeunity",

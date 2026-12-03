@@ -11,7 +11,7 @@ Usage:
     python manga_volume.py combine "Video/Manga/One Piece/Volume 116"
     python manga_volume.py combine chapter1.cbz chapter2.cbz -o volume.cbz
 
-Dependencies: requests, beautifulsoup4
+Dependencies: requests, beautifulsoup4 (optional: curl-cffi for Cloudflare)
 """
 
 from __future__ import annotations
@@ -37,6 +37,18 @@ try:
     from bs4 import BeautifulSoup
 except ImportError:
     sys.exit("Install dependencies first: pip install requests beautifulsoup4")
+
+# MangaWorld is protected by Cloudflare. When curl_cffi is available its
+# browser TLS fingerprint gets through far more often than plain requests; if
+# it is missing the script keeps working with requests.
+try:
+    from curl_cffi import requests as _curl_requests
+except ImportError:
+    _curl_requests = None
+
+_REQUEST_ERRORS: tuple[type[BaseException], ...] = (requests.RequestException,)
+if _curl_requests is not None:
+    _REQUEST_ERRORS += (_curl_requests.exceptions.RequestException,)
 
 
 DEFAULT_BASE_URL = os.environ.get("MANGAWORLD_URL", "https://www.mangaworld.me").rstrip(
@@ -75,10 +87,13 @@ class Volume:
     chapters: list[Chapter] = field(default_factory=list)
 
 
-def session() -> requests.Session:
+def session():
     current = getattr(_TLS, "session", None)
     if current is None:
-        current = requests.Session()
+        if _curl_requests is not None:
+            current = _curl_requests.Session(impersonate="chrome")
+        else:
+            current = requests.Session()
         current.headers.update(HEADERS)
         _TLS.session = current
     return current
@@ -101,7 +116,7 @@ def fetch(
             )
             response.raise_for_status()
             return response.text
-        except requests.RequestException as exc:
+        except _REQUEST_ERRORS as exc:
             last = exc
             if attempt + 1 < retries:
                 time.sleep(0.4 * (attempt + 1))
@@ -130,7 +145,7 @@ def download_file(
                         if chunk:
                             handle.write(chunk)
             return
-        except (requests.RequestException, OSError) as exc:
+        except (*_REQUEST_ERRORS, OSError) as exc:
             last = exc
             if attempt + 1 < retries:
                 time.sleep(0.4 * (attempt + 1))
@@ -165,13 +180,32 @@ def volume_number_text(number: float) -> str:
     return str(int(number)) if float(number).is_integer() else f"{number:g}"
 
 
+def _chapter_anchors(container) -> list:
+    """Return chapter anchors, tolerating MangaWorld markup changes."""
+    anchors = []
+    for row in container.select(".ch-row"):
+        link = row.select_one("a.ch[href]") or row.select_one("a[href]")
+        if link is not None:
+            anchors.append(link)
+    if anchors:
+        return anchors
+
+    # Alternate layout without .ch-row: reader links are chapter links.
+    unique = []
+    seen: set[str] = set()
+    for link in container.select('a[href*="/read/"]'):
+        href = link.get("href", "")
+        if not isinstance(href, str) or not href or href in seen:
+            continue
+        seen.add(href)
+        unique.append(link)
+    return unique
+
+
 def parse_chapters(container, base_url: str) -> list[Chapter]:
     chapters: list[Chapter] = []
     fallback = 1
-    for row in container.select(".ch-row"):
-        link = row.select_one("a.ch[href]")
-        if not link:
-            continue
+    for link in _chapter_anchors(container):
         href = link.get("href", "")
         if not isinstance(href, str) or not href:
             continue
@@ -209,7 +243,11 @@ def parse_manga_page(html: str, page_url: str) -> list[Volume]:
                     chapters=parse_chapters(node, page_url),
                 )
             )
-    else:
+        if not any(volume.chapters for volume in volumes):
+            # The volume wrappers exist but none carried chapters: the inner
+            # markup changed, so retry against the whole page.
+            volumes = []
+    if not volumes:
         chapters = parse_chapters(soup, page_url)
         if chapters:
             volumes.append(Volume(name="Volume 1", number=1.0, chapters=chapters))
@@ -471,7 +509,7 @@ def download_volume(volume: Volume, manga_name: str, output: Path, args) -> Path
             chapter = futures[future]
             try:
                 chapter.pages = future.result()
-            except (requests.RequestException, ValueError) as exc:
+            except (*_REQUEST_ERRORS, ValueError) as exc:
                 print(f"  {chapter.name}: page list failed ({exc})")
                 chapter.pages = []
             if not chapter.pages:
@@ -516,7 +554,7 @@ def download_volume(volume: Volume, manga_name: str, output: Path, args) -> Path
             for future in as_completed(futures):
                 try:
                     future.result()
-                except (requests.RequestException, OSError) as exc:
+                except (*_REQUEST_ERRORS, OSError) as exc:
                     failures.append((futures[future], exc))
         progress.close()
 
@@ -580,7 +618,22 @@ def cmd_download(args) -> int:
     manga_name, page_url, html = resolve_manga(args.manga, base_url, args)
     volumes = parse_manga_page(html, page_url)
     if not volumes:
-        sys.exit("No volumes or chapters found")
+        soup = BeautifulSoup(html, "html.parser")
+        title = soup.title.get_text(" ", strip=True) if soup.title else ""
+        lowered = html.lower()
+        blocked = any(
+            marker in lowered
+            for marker in (
+                "just a moment",
+                "attention required",
+                "cf-chl",
+                "captcha",
+                "checking your browser",
+            )
+        )
+        reason = "anti-bot page detected" if blocked else "page has no volumes/chapters"
+        detail = f"{reason} (title={title!r}, {len(html)} bytes)" if title else reason
+        sys.exit(f"No volumes or chapters found on {page_url}: {detail}")
 
     if args.list:
         print(f"{manga_name} ({page_url})")

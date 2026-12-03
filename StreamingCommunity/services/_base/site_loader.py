@@ -39,6 +39,7 @@ SITE_REGISTRY = {
     "altadefinizione": {"indice": 24, "use_for": "Film_Serie"},
     "hd4me": {"indice": 25, "use_for": "Film_Serie"},
     "zlibrary": {"indice": 26, "use_for": "Books"},
+    "waves": {"indice": 27, "use_for": "Film_Serie"},
 }
 
 

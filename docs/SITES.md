@@ -31,6 +31,7 @@ This list is generated from `StreamingCommunity/services/_base/site_loader.py` (
 | 24 | Altadefinizione | Film / Serie | ✅ | Playback via vixsrc; CLI `--stream` supported |
 | 25 | HD4ME | Film / Serie | ✅ | Index downloaded on every search; MEGA links. Films go to `Movie/`, season packs to `Serie/<Show>/S<season>/` |
 | 26 | Z-Library | Books | ✅ | Requires a Z-Library account in `login.json`; downloads to `Books/<Author>/` |
+| 27 | 1Waves | Film / Serie | ✅ | TMDB-backed catalog; playback via Vidrock; CLI `--stream` supported |
 
 > Sites marked `—` are available in the CLI but not surfaced in the TUI. Actual availability changes over time as sites update.
 
