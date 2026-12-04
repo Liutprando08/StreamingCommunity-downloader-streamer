@@ -6,6 +6,8 @@ import logging
 import os
 import re
 import tempfile
+import threading
+import time
 from typing import Any, Callable
 from urllib.parse import urljoin
 
@@ -218,6 +220,254 @@ def _dump_ffmpeg_stderr(limit: int = 40) -> None:
         print(f"[ffmpeg] {line}")
 
 
+_FFMPEG_DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)")
+_FFMPEG_TIME_RE = re.compile(r"\btime=\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)")
+_FFMPEG_SIZE_RE = re.compile(
+    r"\bsize=\s*(\d+(?:\.\d+)?)\s*([KMGTP]?i?B)\b", re.IGNORECASE
+)
+_FFMPEG_SPEED_RE = re.compile(r"\bspeed=\s*(\d+(?:\.\d+)?)x")
+_FFMPEG_BITRATE_RE = re.compile(
+    r"\bbitrate=\s*(\d+(?:\.\d+)?)\s*kbits/s", re.IGNORECASE
+)
+_FFMPEG_SIZE_UNITS = {
+    "B": 0,
+    "KB": 1,
+    "KIB": 1,
+    "MB": 2,
+    "MIB": 2,
+    "GB": 3,
+    "GIB": 3,
+    "TB": 4,
+    "TIB": 4,
+    "PB": 5,
+    "PIB": 5,
+}
+
+
+def _hms_to_seconds(hours: Any, minutes: Any, seconds: Any) -> float:
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
+def _parse_ffmpeg_stats(line: str) -> dict[str, float] | None:
+    """Parse one ffmpeg ``frame=... time=...`` progress line.
+
+    ffmpeg writes these lines with a carriage return while downloading (also
+    through yt-dlp's external downloader), so a line may be a fragment when
+    read from the capture file.  The caller splits on ``\\r``/``\\n`` first.
+    """
+    time_match = _FFMPEG_TIME_RE.search(line)
+    if not time_match:
+        return None
+
+    stats: dict[str, float] = {"time": _hms_to_seconds(*time_match.groups())}
+
+    size_match = _FFMPEG_SIZE_RE.search(line)
+    if size_match:
+        value = float(size_match.group(1))
+        exponent = _FFMPEG_SIZE_UNITS.get(size_match.group(2).upper())
+        if exponent is not None:
+            stats["size"] = value * (1024**exponent)
+
+    speed_match = _FFMPEG_SPEED_RE.search(line)
+    if speed_match:
+        stats["speed"] = float(speed_match.group(1))
+
+    bitrate_match = _FFMPEG_BITRATE_RE.search(line)
+    if bitrate_match:
+        stats["bitrate"] = float(bitrate_match.group(1)) * 1000.0
+
+    return stats
+
+
+class _FFmpegProgressMonitor:
+    """Surface ffmpeg's live stats as download progress on Android.
+
+    yt-dlp only calls its ``progress_hooks`` at the end of an external
+    (ffmpeg) download, so the GUI used to sit at 0% for the whole download.
+    ffmpeg already prints ``frame=... time=... speed=...`` to stderr, which
+    ``_install_ffmpeg_stderr_capture`` mirrors into a file.  This thread tails
+    that file and feeds the parsed values to ``DownloadBarManager``.
+    """
+
+    def __init__(
+        self,
+        bar_mgr: DownloadBarManager,
+        download_id: str | None = None,
+        log_path: str | None = None,
+        expected_duration: float | None = None,
+        poll_interval: float = 0.5,
+    ) -> None:
+        self.bar_mgr = bar_mgr
+        self.download_id = download_id
+        self.log_path = log_path or ANDROID_FFMPEG_STDERR
+        self.poll_interval = max(0.05, float(poll_interval))
+        self._duration = (
+            expected_duration
+            if expected_duration and expected_duration > 0
+            else None
+        )
+        self._stop_event = threading.Event()
+        self._emit_final = True
+        self._finished = False
+        self._thread: threading.Thread | None = None
+        self._offset = 0
+        self._buffer = b""
+        self._time: float | None = None
+        self._size_bytes: float | None = None
+        self._speed_x: float | None = None
+        self._bitrate_bps: float | None = None
+        self._previous_size: float | None = None
+        self._previous_size_at: float | None = None
+        self._measured_speed = 0.0
+        self._last_pct = 0.0
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(
+            target=self._run, name="ffmpeg-progress", daemon=True
+        )
+        self._thread.start()
+
+    def finish(self) -> None:
+        """Stop because yt-dlp reported completion (never emit late stats)."""
+        self._finished = True
+        self.stop(wait=False, emit_final=False)
+
+    def stop(self, wait: bool = False, emit_final: bool = True) -> None:
+        if self._finished:
+            emit_final = False
+        self._emit_final = emit_final
+        self._stop_event.set()
+        thread = self._thread
+        if wait and thread is not None and thread.is_alive():
+            thread.join(timeout=max(1.0, self.poll_interval * 2))
+        self._thread = None
+
+    def set_expected_duration(self, duration: Any) -> None:
+        try:
+            value = float(duration)
+        except (TypeError, ValueError):
+            return
+        if value > 0 and self._duration is None:
+            self._duration = value
+
+    def _run(self) -> None:
+        while not self._stop_event.wait(self.poll_interval):
+            self._poll()
+        self._poll(final=True, emit=self._emit_final)
+
+    def _poll(self, final: bool = False, emit: bool = True) -> None:
+        try:
+            with open(self.log_path, "rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() < self._offset:
+                    # The log was reset for a retry: start from the top again.
+                    self._offset = 0
+                    self._buffer = b""
+                handle.seek(self._offset)
+                chunk = handle.read()
+                self._offset = handle.tell()
+        except OSError:
+            return
+
+        if chunk:
+            parts = re.split(rb"[\r\n]+", self._buffer + chunk)
+            self._buffer = parts.pop() if parts else b""
+            for raw in parts:
+                self._consume(raw.decode("utf-8", errors="replace"))
+
+        if final and self._buffer:
+            self._consume(self._buffer.decode("utf-8", errors="replace"))
+            self._buffer = b""
+
+        if emit and not self._finished and self._time is not None:
+            self._emit()
+
+    def _consume(self, line: str) -> None:
+        if self._duration is None:
+            duration_match = _FFMPEG_DURATION_RE.search(line)
+            if duration_match:
+                duration = _hms_to_seconds(*duration_match.groups())
+                if duration > 0:
+                    self._duration = duration
+
+        stats = _parse_ffmpeg_stats(line)
+        if not stats:
+            return
+
+        self._time = stats["time"]
+        if "size" in stats:
+            self._size_bytes = stats["size"]
+        if "speed" in stats:
+            self._speed_x = stats["speed"]
+        if "bitrate" in stats:
+            self._bitrate_bps = stats["bitrate"]
+
+        # A single read can contain several stats lines (ffmpeg writes them
+        # with ``\r``).  Keep the highest percentage seen so a later line from
+        # an older frame cannot move the bar backwards before the next emit.
+        if self._duration and self._duration > 0:
+            pct = min(99.0, max(0.0, self._time / self._duration * 100.0))
+            self._last_pct = max(self._last_pct, pct)
+
+    def _emit(self) -> None:
+        now = time.monotonic()
+        if self._size_bytes is not None:
+            if self._previous_size is not None and self._previous_size_at is not None:
+                elapsed = now - self._previous_size_at
+                delta = self._size_bytes - self._previous_size
+                if elapsed > 0 and delta > 0:
+                    self._measured_speed = delta / elapsed
+            self._previous_size = self._size_bytes
+            self._previous_size_at = now
+
+        duration = self._duration
+        if duration and duration > 0:
+            pct = min(99.0, max(0.0, (self._time or 0.0) / duration * 100.0))
+        else:
+            pct = self._last_pct
+        # Never move the bar backwards (ffmpeg can seek/report an older frame).
+        self._last_pct = max(self._last_pct, pct)
+
+        size_text = ""
+        if self._size_bytes is not None:
+            # ffmpeg's ``bitrate`` is the *current* output bitrate, not the
+            # nominal one, so using it to guess a total makes the denominator
+            # jump around.  Show the produced size only; the bar already
+            # conveys the remaining percentage.
+            size_text = str(internet_manager.format_file_size(self._size_bytes))
+
+        speed_bps = self._measured_speed
+        if speed_bps <= 0 and self._bitrate_bps and self._speed_x:
+            speed_bps = self._bitrate_bps / 8.0 * self._speed_x
+        speed_text = (
+            internet_manager.format_transfer_speed(speed_bps)
+            if speed_bps > 0
+            else ""
+        )
+
+        eta_text = ""
+        if duration and self._time is not None:
+            remaining = max(0.0, duration - self._time)
+            if self._speed_x and self._speed_x > 0:
+                eta_text = internet_manager.format_time(remaining / self._speed_x)
+
+        try:
+            self.bar_mgr.handle_progress_line(
+                {
+                    "task_key": "video",
+                    "label": "Video",
+                    "pct": self._last_pct,
+                    "speed": speed_text,
+                    "size": size_text,
+                    "duration": eta_text,
+                }
+            )
+        except Exception:
+            logger.debug("ffmpeg progress update failed", exc_info=True)
+
+
 def _ffmpeg_path() -> str | None:
     if os.environ.get("ANDROID_ARGUMENT"):
         try:
@@ -293,6 +543,8 @@ class YTDLP_Downloader:
         # yt-dlp for advanced native selectors.
         self._last_info: dict[str, Any] | None = None
         self._active_ydl: Any = None
+        self._expected_duration: float | None = None
+        self._ffmpeg_monitor: _FFmpegProgressMonitor | None = None
 
     def start(self) -> tuple[str | None, bool]:
         """Run the download and return ``(output_path, cancelled)``."""
@@ -368,20 +620,70 @@ class YTDLP_Downloader:
         return final_path, False
 
     def _download_once(self) -> None:
-        if os.environ.get("ANDROID_ARGUMENT"):
+        is_android = bool(os.environ.get("ANDROID_ARGUMENT"))
+        if is_android:
             _reset_ffmpeg_stderr_log()
             try:
                 _install_ffmpeg_stderr_capture()
             except Exception:
                 logger.debug("ffmpeg stderr capture unavailable", exc_info=True)
+        self._expected_duration = None
         with DownloadBarManager(self.download_id) as bar_mgr:
             bar_mgr.add_prebuilt_tasks([("video", "Video")])
-            with yt_dlp.YoutubeDL(self._build_options(bar_mgr)) as ydl:  # type: ignore[arg-type]
-                self._active_ydl = ydl
+
+            monitor: _FFmpegProgressMonitor | None = None
+            if is_android:
                 try:
-                    self._last_info = ydl.extract_info(self.url, download=True)  # type: ignore[arg-type]
-                finally:
-                    self._active_ydl = None
+                    monitor = _FFmpegProgressMonitor(
+                        bar_mgr, download_id=self.download_id
+                    )
+                    self._ffmpeg_monitor = monitor
+                    monitor.start()
+                except Exception:
+                    monitor = None
+                    self._ffmpeg_monitor = None
+                    logger.debug(
+                        "ffmpeg progress monitor unavailable", exc_info=True
+                    )
+
+            try:
+                with yt_dlp.YoutubeDL(self._build_options(bar_mgr)) as ydl:  # type: ignore[arg-type]
+                    self._active_ydl = ydl
+                    original_process_info = ydl.process_info
+
+                    def _process_info(info_dict: dict[str, Any]) -> Any:
+                        # Called before yt-dlp starts the (external) download,
+                        # so the monitor knows the expected duration even when
+                        # ffmpeg reports ``Duration: N/A`` for the playlist.
+                        self._remember_expected_duration(info_dict)
+                        return original_process_info(info_dict)
+
+                    ydl.process_info = _process_info  # type: ignore[method-assign]
+                    try:
+                        self._last_info = ydl.extract_info(self.url, download=True)  # type: ignore[arg-type]
+                    finally:
+                        self._active_ydl = None
+            finally:
+                if monitor is not None:
+                    monitor.stop(wait=True)
+                self._ffmpeg_monitor = None
+
+    def _remember_expected_duration(self, info: dict[str, Any]) -> None:
+        duration = info.get("duration")
+        if not duration:
+            for fmt in info.get("requested_formats") or []:
+                duration = fmt.get("duration")
+                if duration:
+                    break
+        try:
+            value = float(duration)
+        except (TypeError, ValueError):
+            return
+        if value <= 0:
+            return
+        self._expected_duration = value
+        if self._ffmpeg_monitor is not None:
+            self._ffmpeg_monitor.set_expected_duration(value)
 
     def _format_selector(self) -> Any:
         """Return the yt-dlp format selector.
@@ -734,6 +1036,12 @@ class YTDLP_Downloader:
             raise DownloadCancelled("cancelled by user")
 
         status = data.get("status")
+        if status == "finished" and self._ffmpeg_monitor is not None:
+            # Native HLS downloads finish here before yt-dlp runs the ffmpeg
+            # merge.  Stop tailing the log so the merge's stats cannot move
+            # the bar back below 100%.
+            self._ffmpeg_monitor.finish()
+
         if status == "downloading":
             downloaded = data.get("downloaded_bytes") or 0
             total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0

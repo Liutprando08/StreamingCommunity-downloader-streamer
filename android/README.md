@@ -78,6 +78,10 @@ Excluded on purpose:
   downloads binaries or hits the network.
 - `api.configure()` enables the existing GUI mode of the download tracker, so
   the Kivy UI polls `download_state()` while `yt-dlp` runs in a worker thread.
+- External ffmpeg downloads do not fire yt-dlp progress hooks, so
+  `ytdlp.py` tails the captured ffmpeg stderr (`frame=... time=...`) and feeds
+  `time / duration` to the tracker. The bar therefore moves during the whole
+  download instead of staying at 0% until ffmpeg exits.
 - Cancellation uses `DownloadTracker.request_stop()`.
 
 ## Known limitations (next milestones)
