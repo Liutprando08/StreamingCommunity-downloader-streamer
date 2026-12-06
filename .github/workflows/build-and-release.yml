@@ -99,8 +99,8 @@ jobs:
 
       - name: Attach binaries to release via gh CLI
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN  }}
+          TAG: ${{ github.repository}}
         run: |
           set -euo pipefail
           # Se la Release non esiste, creala prima (senza allegare file)
