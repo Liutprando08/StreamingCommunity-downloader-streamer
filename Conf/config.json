@@ -17,7 +17,9 @@
         "map_episode_name": "%(episode_name) S%(season)E%(episode)",
         "add_siteName": false,
         "export_to_shared": true,
-        "export_move": true
+        "export_move": true,
+        "export_tree_uri": "",
+        "export_tree_label": ""
     },
     "DOWNLOAD": {
         "engine": "ytdlp",

@@ -13,6 +13,12 @@ the video is indexed by the gallery).  Older releases fall back to a direct
 copy into the public ``Movies`` directory, which needs
 ``WRITE_EXTERNAL_STORAGE`` (requested at startup by the Kivy shell).
 
+A folder picked by the user with the system directory picker
+(``OUTPUT.export_tree_uri``) takes precedence: the same relative layout is
+mirrored below that tree through the Storage Access Framework, which also
+allows saving to an SD card.  If no folder was picked, or the permission was
+revoked, the automatic ``Movies/StreamingCommunity`` export above is used.
+
 By default the private copy is removed after a successful export, so a film is
 not stored twice.  ``OUTPUT.export_move = false`` keeps it; set
 ``OUTPUT.export_to_shared = false`` to disable the export entirely.
@@ -72,6 +78,25 @@ def _config_bool(key: str, default: bool) -> bool:
         return bool(config_manager.config.get_bool("OUTPUT", key, default=default))
     except Exception:
         return default
+
+
+def _config_str(key: str, default: str = "") -> str:
+    try:
+        from StreamingCommunity.utils import config_manager
+
+        return str(config_manager.config.get("OUTPUT", key, str, default=default) or "")
+    except Exception:
+        return default
+
+
+def export_tree_uri() -> str:
+    """Return the user-selected export tree URI, or an empty string."""
+    return _config_str("export_tree_uri", "")
+
+
+def export_tree_label() -> str:
+    """Return the display name of the user-selected export folder."""
+    return _config_str("export_tree_label", "") or export_tree_uri()
 
 
 def _output_root() -> str | None:
@@ -256,6 +281,42 @@ def _publish_legacy(
     return published
 
 
+def _publish_tree(
+    local_path: str, rel_dir: str, name: str, tree_uri: str
+) -> list[str]:
+    """Publish the video and its sidecars into the user-selected tree.
+
+    Returns the sidecars that were published successfully.  Raises when the
+    video itself cannot be copied.
+    """
+    from StreamingCommunity.mobile import saf
+
+    saf.copy_into_tree(tree_uri, rel_dir, local_path, name)
+
+    published: list[str] = []
+    stem = os.path.splitext(local_path)[0]
+    for extension in SIDECAR_EXTENSIONS:
+        sidecar = stem + extension
+        if not os.path.isfile(sidecar):
+            continue
+        try:
+            saf.copy_into_tree(
+                tree_uri, rel_dir, sidecar, os.path.basename(sidecar)
+            )
+        except Exception:
+            logger.warning("Could not publish %s", sidecar, exc_info=True)
+            continue
+        published.append(sidecar)
+    return published
+
+
+def _tree_display_path(rel_dir: str, name: str) -> str:
+    """Return ``<selected folder>/<relative path>`` for the UI."""
+    label = export_tree_label().rstrip("/") or "Cartella scelta"
+    parts = _clean_parts(rel_dir)
+    return posixpath.join(label, *parts, name) if parts else posixpath.join(label, name)
+
+
 def _remove_local(local_path: str, sidecars: list[str] | None = None) -> None:
     candidates = [local_path, *(sidecars or [])]
     for candidate in candidates:
@@ -295,6 +356,27 @@ def publish_download(local_path: str, move: bool | None = None) -> str | None:
     if not name:
         return None
 
+    if move is None:
+        move = _config_bool("export_move", True)
+
+    tree_uri = export_tree_uri()
+    if tree_uri:
+        try:
+            sidecars = _publish_tree(local_path, rel_dir, name, tree_uri)
+        except Exception:
+            # The folder may have been deleted or its permission revoked.
+            # Keep the private copy and try the automatic export below.
+            logger.exception(
+                "Could not publish %s to the selected directory; "
+                "falling back to Movies/%s",
+                local_path,
+                PUBLIC_COLLECTION,
+            )
+        else:
+            if move:
+                _remove_local(local_path, sidecars)
+            return _tree_display_path(rel_dir, name)
+
     try:
         if _sdk_int() >= 29:
             _publish_mediastore(local_path, rel_dir, name)
@@ -305,8 +387,6 @@ def publish_download(local_path: str, move: bool | None = None) -> str | None:
         logger.exception("Could not publish %s to shared storage", local_path)
         return None
 
-    if move is None:
-        move = _config_bool("export_move", True)
     if move:
         _remove_local(local_path, sidecars)
 

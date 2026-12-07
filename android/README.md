@@ -25,6 +25,8 @@ android/
 StreamingCommunity/mobile/
   bootstrap.py               # sets STREAMINGCOMMUNITY_HOME before ConfigManager loads
   api.py                     # search / get_details / download / cancel / state
+  export.py                  # publishes finished files to shared storage
+  saf.py                     # user-selected export folder (SAF directory picker)
 ```
 
 ## Build
@@ -93,10 +95,15 @@ Excluded on purpose:
    app private directory (ffmpeg needs a normal filesystem), then the finished
    file is moved to `Movies/StreamingCommunity/Movie/...` or
    `Movies/StreamingCommunity/Serie/...` through `MediaStore` on Android 10+,
-   or a direct copy with `WRITE_EXTERNAL_STORAGE` on older releases. Disable
-   it with `OUTPUT.export_to_shared = false`; keep the private copy with
-   `OUTPUT.export_move = false`. SAF export to a user-selected tree (SD card)
-   is still a future step.
+   or a direct copy with `WRITE_EXTERNAL_STORAGE` on older releases. The
+   **Scegli cartella** button opens the system directory picker
+   (`ACTION_OPEN_DOCUMENT_TREE`): the chosen folder is remembered in
+   `OUTPUT.export_tree_uri` and the relative layout is mirrored below it
+   through the Storage Access Framework, so SD cards and USB drives work.
+   **Predefinita** clears the choice and returns to `Movies/StreamingCommunity`;
+   the automatic path is also used when the selected permission was revoked.
+   Disable the export with `OUTPUT.export_to_shared = false`; keep the private
+   copy with `OUTPUT.export_move = false`.
 3. **No DRM services.** `crunchyroll`, `mediasetinfinity`, `discovery*`,
    `raiplay` remain desktop-only until the ffmpeg CENC path is validated on
    arm64.

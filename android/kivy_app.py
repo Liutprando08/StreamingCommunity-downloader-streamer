@@ -106,8 +106,27 @@ def _request_storage_permission() -> None:
 
 def _destination_hint() -> str:
     if os.environ.get("ANDROID_ARGUMENT"):
+        try:
+            from StreamingCommunity.mobile import saf
+
+            label = saf.saved_label()
+            if label:
+                return label
+        except Exception:
+            pass
         return "Movies/StreamingCommunity"
     return PATHS["output"]
+
+
+def _can_pick_directory() -> bool:
+    if not os.environ.get("ANDROID_ARGUMENT"):
+        return False
+    try:
+        from StreamingCommunity.mobile import saf
+
+        return saf.is_android()
+    except Exception:
+        return False
 
 
 class SearchResultButton(Button):
@@ -153,6 +172,7 @@ class MobileRoot(BoxLayout):
         self._wakelock = WakeLock()
 
         self._build_header()
+        self._build_destination()
         self._build_results()
         self._build_details()
         self._build_download_bar()
@@ -190,12 +210,57 @@ class MobileRoot(BoxLayout):
         self.add_widget(row)
 
         self.status = Label(
-            text=f"{_ffmpeg_hint()} · Cartella: {_destination_hint()}",
+            text=_ffmpeg_hint(),
             size_hint_y=None,
-            height=dp(40),
+            height=dp(34),
             font_size="12sp",
         )
         self.add_widget(self.status)
+
+    def _build_destination(self):
+        box = BoxLayout(
+            orientation="vertical",
+            size_hint_y=None,
+            height=dp(70),
+            spacing=dp(2),
+        )
+
+        self.destination_label = Label(
+            text=f"Salva in: {_destination_hint()}",
+            size_hint_y=None,
+            height=dp(24),
+            font_size="12sp",
+            halign="left",
+            valign="middle",
+            shorten=True,
+            max_lines=1,
+        )
+        self.destination_label.bind(
+            size=lambda widget, size: setattr(
+                widget, "text_size", (size[0], None)
+            )
+        )
+        box.add_widget(self.destination_label)
+
+        row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+        self.destination_button = Button(
+            text="Scegli cartella",
+            disabled=not _can_pick_directory(),
+        )
+        self.destination_button.bind(on_release=lambda *_: self.choose_destination())
+        row.add_widget(self.destination_button)
+
+        self.reset_destination_button = Button(
+            text="Predefinita",
+            size_hint_x=0.7,
+            disabled=not _can_pick_directory(),
+        )
+        self.reset_destination_button.bind(
+            on_release=lambda *_: self.reset_destination()
+        )
+        row.add_widget(self.reset_destination_button)
+        box.add_widget(row)
+        self.add_widget(box)
 
     def _build_results(self):
         wrapper = ScrollView(size_hint=(1, 0.34))
@@ -249,6 +314,47 @@ class MobileRoot(BoxLayout):
         self._busy = busy
         self.download_button.disabled = busy or self.entry is None
         self.cancel_button.disabled = not busy or not self.download_id
+
+    # ── destination ───────────────────────────────────────────────────────
+    def _refresh_destination(self):
+        self.destination_label.text = f"Salva in: {_destination_hint()}"
+
+    def choose_destination(self):
+        if not _can_pick_directory():
+            return
+
+        try:
+            from StreamingCommunity.mobile import saf
+        except Exception as exc:
+            self._set_status(f"Selettore cartella non disponibile: {exc}")
+            return
+
+        self._set_status("Scegli la cartella di salvataggio…")
+        saf.choose_directory(
+            lambda uri, label: Clock.schedule_once(
+                lambda *_: self._on_destination_chosen(uri, label), 0
+            )
+        )
+
+    def _on_destination_chosen(self, uri, label):
+        if not uri:
+            self._set_status(
+                "Nessuna cartella selezionata: resta il percorso predefinito."
+            )
+            return
+        self._refresh_destination()
+        self._set_status(f"I download verranno salvati in: {label or uri}")
+
+    def reset_destination(self):
+        try:
+            from StreamingCommunity.mobile import saf
+
+            saf.clear_destination()
+        except Exception as exc:
+            self._set_status(f"Impossibile ripristinare la cartella: {exc}")
+            return
+        self._refresh_destination()
+        self._set_status("Cartella predefinita ripristinata.")
 
     def _run_bg(self, func, on_success, on_error=None):
         if self._busy:
@@ -447,7 +553,7 @@ class MobileRoot(BoxLayout):
                 self.progress_label.text = f"Completato (memoria privata): {path}"
                 self._set_status(
                     "File salvato nella memoria privata: esportazione in "
-                    "Movies/StreamingCommunity non riuscita"
+                    f"{_destination_hint()} non riuscita"
                 )
             else:
                 self.progress_label.text = f"Completato: {path}"

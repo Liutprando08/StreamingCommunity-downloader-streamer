@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   direct copy with `WRITE_EXTERNAL_STORAGE` on older releases. Subtitle
   sidecars are exported too; `OUTPUT.export_to_shared` and
   `OUTPUT.export_move` control the behaviour.
+- Android can now export to a folder chosen by the user: **Scegli cartella**
+  opens the system directory picker (`ACTION_OPEN_DOCUMENT_TREE`), the
+  persistable tree URI is stored in `OUTPUT.export_tree_uri`, and the relative
+  layout is mirrored below it through the Storage Access Framework (SD cards
+  included). **Predefinita** clears the choice; the automatic
+  `Movies/StreamingCommunity` path is used when no folder is selected or the
+  permission was revoked.
 - Android v1 Kivy shell (`android/`) for the clear-HLS services that already use
   `yt-dlp`: StreamingCommunity and Altadefinizione, with search, seasons/episodes,
   progress and cancel.
