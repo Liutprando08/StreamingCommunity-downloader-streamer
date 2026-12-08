@@ -159,8 +159,27 @@ def _reset_ffmpeg_stderr_log() -> None:
         pass
 
 
+def _register_ffmpeg_process(process: Any) -> None:
+    """Expose an ffmpeg child to ``DownloadTracker.request_stop``.
+
+    yt-dlp's progress hooks are not invoked while an external downloader is
+    running, so the Android cancel button would otherwise only set a flag the
+    engine never reads until ffmpeg exits.  Registering the process lets
+    ``request_stop`` terminate it immediately.
+    """
+    try:
+        download_id = context_tracker.download_id
+        if not download_id:
+            return
+        download_tracker.register_process(download_id, process)
+        if download_tracker.is_stopped(download_id):
+            process.terminate()
+    except Exception:
+        logger.debug("Could not register the ffmpeg process", exc_info=True)
+
+
 def _install_ffmpeg_stderr_capture() -> None:
-    """Mirror the stderr of yt-dlp's external downloaders into a file."""
+    """Mirror ffmpeg's stderr into a file and track its child processes."""
     from yt_dlp.downloader import external
 
     if getattr(external.Popen, "_sc_captures_stderr", False):
@@ -182,6 +201,7 @@ def _install_ffmpeg_stderr_capture() -> None:
                 except OSError:
                     self._sc_stderr_handle = None
             super().__init__(*args, **kwargs)
+            _register_ffmpeg_process(self)
 
         def _sc_close_stderr(self) -> None:
             handle, self._sc_stderr_handle = self._sc_stderr_handle, None
@@ -207,6 +227,16 @@ def _install_ffmpeg_stderr_capture() -> None:
                 self._sc_close_stderr()
 
     external.Popen = _CapturingPopen
+    try:
+        # The merge/remux step runs ffmpeg through the postprocessor module,
+        # which imported ``Popen`` separately.  Wrap it as well so cancelling
+        # during the merge also kills the child process.
+        from yt_dlp.postprocessor import ffmpeg as ytdlp_ffmpeg
+
+        if not getattr(ytdlp_ffmpeg.Popen, "_sc_captures_stderr", False):
+            ytdlp_ffmpeg.Popen = _CapturingPopen
+    except Exception:
+        logger.debug("Could not wrap the ffmpeg postprocessor", exc_info=True)
 
 
 def _dump_ffmpeg_stderr(limit: int = 40) -> None:
@@ -546,6 +576,16 @@ class YTDLP_Downloader:
         self._expected_duration: float | None = None
         self._ffmpeg_monitor: _FFmpegProgressMonitor | None = None
 
+    def _cancel_requested(self) -> bool:
+        return bool(
+            self.download_id and download_tracker.is_stopped(self.download_id)
+        )
+
+    def _cancelled(self) -> tuple[str | None, bool]:
+        console.print("[yellow]Download cancelled.")
+        self._complete(False, "cancelled")
+        return None, True
+
     def start(self) -> tuple[str | None, bool]:
         """Run the download and return ``(output_path, cancelled)``."""
         if self.file_already_exists:
@@ -565,15 +605,16 @@ class YTDLP_Downloader:
 
         attempts = 0
         while True:
+            if self._cancel_requested():
+                return self._cancelled()
+
             attempts += 1
             try:
                 self._download_once()
                 break
 
             except DownloadCancelled:
-                console.print("[yellow]Download cancelled.")
-                self._complete(False, "cancelled")
-                return None, True
+                return self._cancelled()
 
             except KeyboardInterrupt:
                 console.print("[yellow]Download interrupted.")
@@ -581,6 +622,12 @@ class YTDLP_Downloader:
                 return None, True
 
             except DownloadError as exc:
+                # Killing the external ffmpeg process makes yt-dlp raise a
+                # DownloadError; treat it as a cancellation and never refresh
+                # the playlist / retry in that case.
+                if self._cancel_requested():
+                    return self._cancelled()
+
                 reason = str(exc) or exc.__class__.__name__
                 if os.environ.get("ANDROID_ARGUMENT"):
                     _dump_ffmpeg_stderr()
@@ -601,6 +648,9 @@ class YTDLP_Downloader:
                 return None, False
 
             except Exception as exc:
+                if self._cancel_requested():
+                    return self._cancelled()
+
                 self.error = str(exc)
                 logger.exception("yt-dlp download failed")
                 console.print(f"[red]Download failed: {exc}")

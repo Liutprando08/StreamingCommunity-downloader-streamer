@@ -545,6 +545,9 @@ class MobileRoot(BoxLayout):
         self._busy = False
         self.download_button.disabled = self.entry is None
         self.cancel_button.disabled = True
+        # Stop polling immediately: the tracker has the final state already
+        # and would otherwise overwrite the message below every 0.5s.
+        self.download_id = None
 
         if result.get("success"):
             self.progress.value = 100
@@ -558,14 +561,20 @@ class MobileRoot(BoxLayout):
             else:
                 self.progress_label.text = f"Completato: {path}"
                 self._set_status(f"Salvato in {path}")
+        elif (result.get("error") or "") == "cancelled":
+            self.progress_label.text = "Download annullato"
+            self._set_status("Download annullato.")
         else:
             self.progress_label.text = f"Fallito: {result.get('error') or 'errore'}"
             self._set_status(f"Download fallito: {result.get('error') or 'errore'}")
 
     def cancel_download(self):
-        if self.download_id:
-            api.cancel(self.download_id)
-            self._set_status("Annullamento richiesto…")
+        if not self.download_id:
+            return
+        api.cancel(self.download_id)
+        self.cancel_button.disabled = True
+        self.progress_label.text = "Annullamento…"
+        self._set_status("Annullamento in corso…")
 
     def _poll_download(self, _dt):
         if not self.download_id:

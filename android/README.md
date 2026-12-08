@@ -84,7 +84,10 @@ Excluded on purpose:
   `ytdlp.py` tails the captured ffmpeg stderr (`frame=... time=...`) and feeds
   `time / duration` to the tracker. The bar therefore moves during the whole
   download instead of staying at 0% until ffmpeg exits.
-- Cancellation uses `DownloadTracker.request_stop()`.
+- Cancellation uses `DownloadTracker.request_stop()`. The external ffmpeg
+  child (and the later merge process) is registered with the tracker, so the
+  cancel button terminates it immediately; a process killed this way is
+  reported as cancelled and never triggers the playlist-refresh retry.
 
 ## Known limitations (next milestones)
 

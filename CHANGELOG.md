@@ -39,6 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Site health is now opened from the home screen with `F3` instead of being listed in the sidebar.
 
 ### Fixed
+- The Android cancel button now stops the external `ffmpeg` process
+  immediately. yt-dlp does not call its progress hooks during external
+  downloads, so the stop flag was never read until ffmpeg finished; the child
+  process is now registered with the download tracker and a terminated
+  download is reported as cancelled instead of being retried.
 - Android builds no longer fail on hosts that ship OpenSSL 4: the new
   `android/build_apk.sh` prepares the buildozer venv, points pkg-config at
   OpenSSL 3 for hostpython3 and rebuilds a hostpython that was left without
