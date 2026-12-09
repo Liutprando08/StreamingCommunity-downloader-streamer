@@ -54,9 +54,15 @@ The script exists because stock buildozer fails in two host-side cases:
   On Arch install `openssl-3` (`pacman -S openssl-3`); elsewhere set
   `OPENSSL3_PKGCONFIG=/path/to/openssl3/lib/pkgconfig`.
 
-If a previous build left a hostpython without `_ssl`, the script removes it
-and rebuilds it automatically. To force a different interpreter, set
-`PYTHON_VERSION` (used by `uv`) or `BUILDOZER_VENV`.
+If a previous build left a hostpython without `_ssl`, the script removes it,
+invalidates the dist that referenced it, and rebuilds both automatically. To
+force a different interpreter, set `PYTHON_VERSION` (used by `uv`) or
+`BUILDOZER_VENV`.
+
+`android/pip-constraints.txt` repeats the `yt-dlp` pin. python-for-android
+resolves pure-Python modules with an unpinned pip run, so without the
+constraint a new PyPI release would conflict with the version in
+`buildozer.spec` and abort the build. Keep both pins in sync when upgrading.
 
 Requirements used for v1 are listed in `buildozer.spec`. They include the
 runtime dependencies of `httpx2` (`anyio`, `httpcore2`, `h11`, `truststore`)

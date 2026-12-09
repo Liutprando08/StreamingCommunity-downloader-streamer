@@ -1,0 +1,8 @@
+# pip constraints used by android/build_apk.sh.
+#
+# python-for-android resolves pure-Python requirements with an unpinned pip
+# dry-run before writing its requirements.txt, while buildozer.spec pins the
+# version explicitly.  When a newer release appears on PyPI the two conflict
+# ("yt-dlp x and yt-dlp==z").  Pointing PIP_CONSTRAINT at this file makes the
+# resolver pick the same release that buildozer.spec pins.
+yt-dlp==2026.11.23

@@ -21,6 +21,7 @@ version = 0.1.0
 # yt-dlp is pinned: the Android ffmpeg patch relies on its FFmpegPostProcessor
 # API (``_determine_executables`` and version probing).
 
+# Keep the yt-dlp pin in sync with android/pip-constraints.txt (pip resolver).
 requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.0,httpx2,httpcore2,anyio,h11,truststore,typing-extensions,bs4,beautifulsoup4,soupsieve,rich,markdown-it-py,mdurl,pygments,unidecode,pathvalidate,ua-generator,jsbeautifier,editorconfig,ttconv,yt-dlp==2026.11.23,requests,certifi,urllib3,idna,charset-normalizer,pyjnius
 # No pycryptodome: its ctypes backend calls ctypes.pythonapi at import time,
 # which fails on python-for-android (libpython is not in the global symbol

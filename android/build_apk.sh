@@ -56,6 +56,11 @@ fi
 export VIRTUAL_ENV="$VENV"
 export PATH="$VENV/bin:$PATH"
 
+# python-for-android resolves pure-Python requirements without the version
+# pins from buildozer.spec.  A constraint file keeps that resolver on the same
+# release, otherwise a new PyPI upload breaks the build with a conflict.
+export PIP_CONSTRAINT="$ANDROID_DIR/pip-constraints.txt"
+
 # uv-created venvs have no pip by default.
 if ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1; then
     "$VENV/bin/python" -m ensurepip --upgrade
@@ -135,9 +140,28 @@ fi
 # If a previous build produced an interpreter without _ssl, rebuild it.
 HOSTPYTHON_DIR="$ANDROID_DIR/.buildozer/android/platform/build-arm64-v8a/build/other_builds/hostpython3"
 HOSTPYTHON_BIN="$HOSTPYTHON_DIR/desktop/hostpython3/native-build/root/usr/local/bin/python"
+HOSTPYTHON_REBUILD=0
 if [ -x "$HOSTPYTHON_BIN" ] && ! "$HOSTPYTHON_BIN" -c 'import ssl' >/dev/null 2>&1; then
     log "hostpython3 has no working ssl module; forcing a rebuild"
     rm -rf "$HOSTPYTHON_DIR"
+    HOSTPYTHON_REBUILD=1
+elif [ ! -x "$HOSTPYTHON_BIN" ]; then
+    log "hostpython3 is missing; forcing a rebuild"
+    HOSTPYTHON_REBUILD=1
+fi
+
+# python-for-android reuses an existing dist even when its recorded
+# hostpython disappeared (e.g. after the check above removed it), and then
+# fails late while packaging.  Drop the dist so `create` rebuilds the
+# interpreter instead of trying to package against a missing path.
+if [ "$HOSTPYTHON_REBUILD" = "1" ]; then
+    shopt -s nullglob
+    STALE_DISTS=("$ANDROID_DIR"/.buildozer/android/platform/build-*/dists/streamingcommunity)
+    shopt -u nullglob
+    for DIST in "${STALE_DISTS[@]}"; do
+        log "removing dist with stale hostpython: $DIST"
+        rm -rf "$DIST"
+    done
 fi
 
 # ---------------------------------------------------------------------------
