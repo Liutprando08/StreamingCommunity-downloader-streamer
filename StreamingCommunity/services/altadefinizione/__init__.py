@@ -20,7 +20,13 @@ from StreamingCommunity.utils.domain_check import check_altadefinizione_domain
 from StreamingCommunity.utils.http_client import create_client
 
 # Logic
-from .downloader import download_film, download_series, stream_film, stream_series
+from .downloader import (
+    download_episode,
+    download_film,
+    download_series,
+    stream_film,
+    stream_series,
+)
 
 # Variable
 indice = 24

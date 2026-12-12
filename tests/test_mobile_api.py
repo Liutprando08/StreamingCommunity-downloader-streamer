@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from StreamingCommunity.mobile import bootstrap
 
@@ -101,6 +102,53 @@ class TestMobileApi(unittest.TestCase):
 
     def test_empty_search_returns_empty(self):
         self.assertEqual(self.api.search("streamingcommunity", "   "), [])
+
+    def test_episode_download_uses_service_downloader(self):
+        """Regression: the service packages must export download_episode.
+
+        ``api.download`` resolves the downloader through the service module
+        (``module.download_episode``), so a missing re-export made every
+        episode download fail with AttributeError while films kept working.
+        """
+        context = mock.Mock()
+        payload = {
+            "id": 1,
+            "name": "Example Show",
+            "type": "tv",
+            "url": "https://example.test/titles/1-example",
+            "imdb_id": "tt1234567",
+        }
+
+        for service in ("streamingcommunity", "altadefinizione"):
+            with self.subTest(service=service):
+                scraper = mock.Mock()
+                scraper.getEpisodeSeasons.return_value = ["episode-1", "episode-2"]
+                tracker = mock.Mock()
+                module = self.api._load(service)
+                with (
+                    mock.patch.object(
+                        module,
+                        "download_episode",
+                        return_value=(None, False),
+                    ) as download_episode,
+                    mock.patch.object(self.api, "_scraper", return_value=scraper),
+                    mock.patch.object(self.api, "download_tracker", tracker),
+                    mock.patch.object(self.api, "context_tracker", context),
+                ):
+                    result = self.api.download(
+                        service,
+                        payload,
+                        season=2,
+                        episode=2,
+                        download_id="test-download",
+                    )
+
+                scraper.getNumberSeason.assert_called_once()
+                download_episode.assert_called_once_with(
+                    "episode-2", 2, 2, scraper
+                )
+                self.assertFalse(result["success"])
+                tracker.start_download.assert_called_once()
 
 
 if __name__ == "__main__":

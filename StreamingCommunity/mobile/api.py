@@ -211,6 +211,11 @@ def download(
     try:
         if season is not None and episode is not None:
             scraper = _scraper(service, entry)
+            # A fresh scraper has no seasons cached yet; getEpisodeSeasons()
+            # then returns an empty list even for valid episodes.  Loading the
+            # season list first makes downloads work without a prior
+            # get_details() call (and is a no-op when seasons are cached).
+            scraper.getNumberSeason()
             episodes = scraper.getEpisodeSeasons(season)
             if not (1 <= episode <= len(episodes)):
                 raise MobileError(

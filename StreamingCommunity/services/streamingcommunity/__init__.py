@@ -22,7 +22,13 @@ from StreamingCommunity.utils.domain_check import check_streamingcommunity_domai
 from StreamingCommunity.utils.http_client import create_client, get_userAgent
 
 # Logic
-from .downloader import download_film, download_series, stream_film, stream_series
+from .downloader import (
+    download_episode,
+    download_film,
+    download_series,
+    stream_film,
+    stream_series,
+)
 
 # Variable
 indice = 0
