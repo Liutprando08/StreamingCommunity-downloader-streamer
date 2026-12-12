@@ -18,15 +18,24 @@ from kivy.animation import Animation
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
-from kivy.graphics import Color, RoundedRectangle, Triangle
+from kivy.graphics import (
+    Color,
+    Ellipse,
+    Line,
+    Rectangle,
+    RoundedRectangle,
+    Triangle,
+)
+from kivy.graphics.texture import Texture
 from kivy.metrics import dp
 from kivy.properties import BooleanProperty, NumericProperty
+from kivy.uix.anchorlayout import AnchorLayout
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
+from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
-from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 from kivy.uix.widget import Widget
 from kivy.utils import escape_markup
@@ -72,70 +81,94 @@ api.configure()
 
 
 # ── theme ─────────────────────────────────────────────────────────────────
-# Plain-Kivy dark theme: flat surfaces, rounded corners and one warm accent.
-# Everything is drawn with canvas instructions, so the APK does not need any
-# image assets beyond Kivy's default theme.
-_BG = (0.043, 0.051, 0.071, 1)            # #0B0D12
-_SURFACE = (0.082, 0.098, 0.129, 1)       # #151922
-_SURFACE_HI = (0.110, 0.133, 0.173, 1)    # #1C222C
-_SURFACE_DOWN = (0.149, 0.176, 0.227, 1)  # #262D3A
-_BORDER = (0.157, 0.188, 0.243, 1)        # #28303E
-_TEXT = (0.957, 0.969, 0.980, 1)          # #F4F7FA
-_MUTED = (0.580, 0.631, 0.702, 1)         # #949FB3
-_ACCENT = (0.902, 0.282, 0.302, 1)        # #E6484D
-_ACCENT_DOWN = (0.741, 0.208, 0.227, 1)   # #BD353A
-_ACCENT_SOFT = (0.208, 0.106, 0.118, 1)   # #351B1E
-_GHOST_TEXT = (0.718, 0.757, 0.820, 1)    # #B7C1D1
-_SUCCESS = (0.263, 0.831, 0.627, 1)       # #43D4A0
-_ERROR = (0.969, 0.443, 0.443, 1)         # #F77171
-_INFO_BG = (0.070, 0.086, 0.114, 1)       # #12161D
-_ERROR_BG = (0.192, 0.082, 0.090, 1)      # #311517
-_SUCCESS_BG = (0.071, 0.145, 0.122, 1)    # #12251F
-_WARNING_BG = (0.180, 0.125, 0.063, 1)    # #2E2010
-_WARNING = (0.949, 0.722, 0.294, 1)       # #F2B84B
+# Plain-Kivy dark theme.  Surfaces are translucent so the warm glow painted by
+# the root backdrop shows through, and every control is drawn with canvas
+# instructions: the APK still needs no image assets beyond Kivy's default theme.
+_BG_TOP = (0.063, 0.086, 0.137)       # #101623
+_BG_BOTTOM = (0.020, 0.024, 0.035)    # #050609
+_BG = (*_BG_BOTTOM, 1)
 
-_MUTED_HEX = "#949FB3"
+_SURFACE = (0.075, 0.086, 0.114, 0.90)       # #13161D
+_SURFACE_SOLID = (0.075, 0.086, 0.114, 1)
+_SURFACE_HI = (0.106, 0.122, 0.161, 1)       # #1B1F29
+_SURFACE_DOWN = (0.141, 0.161, 0.208, 1)     # #242935
+_BORDER = (0.153, 0.173, 0.227, 1)           # #272C3A
+_BORDER_SOFT = (0.114, 0.129, 0.173, 1)      # #1D212C
+_TEXT = (0.961, 0.969, 0.984, 1)             # #F5F7FB
+_MUTED = (0.561, 0.604, 0.686, 1)            # #8F9AAF
+_GHOST_TEXT = (0.729, 0.765, 0.831, 1)       # #BAC3D4
+
+_ACCENT = (1.0, 0.302, 0.361, 1)             # #FF4D5C
+_ACCENT_2 = (1.0, 0.545, 0.361, 1)           # #FF8B5C
+_ACCENT_DOWN = (0.843, 0.220, 0.275, 1)      # #D73846
+_ACCENT_SOFT = (0.220, 0.086, 0.106, 1)      # #38161B
+
+_SUCCESS = (0.310, 0.855, 0.663, 1)          # #4FDAA9
+_ERROR = (0.980, 0.463, 0.463, 1)            # #FA7676
+_WARNING = (0.965, 0.741, 0.318, 1)          # #F6BD51
+
+_ACCENT_HEX = "#FF7A86"
+_MUTED_HEX = "#8F9AAF"
 
 _BUTTON_STYLES = {
     "primary": {
         "bg": _ACCENT,
         "down": _ACCENT_DOWN,
         "selected": _ACCENT_DOWN,
-        "disabled_bg": (0.118, 0.133, 0.165, 1),
+        "selected_text": _TEXT,
+        "disabled_bg": (0.114, 0.129, 0.169, 1),
         "text": _TEXT,
-        "disabled_text": (0.447, 0.486, 0.549, 1),
+        "disabled_text": (0.400, 0.435, 0.502, 1),
     },
     "secondary": {
         "bg": _SURFACE_HI,
         "down": _SURFACE_DOWN,
         "selected": _ACCENT_SOFT,
-        "disabled_bg": (0.094, 0.110, 0.141, 1),
+        "selected_text": _TEXT,
+        "disabled_bg": (0.090, 0.102, 0.133, 1),
         "text": _TEXT,
-        "disabled_text": (0.447, 0.486, 0.549, 1),
+        "disabled_text": (0.400, 0.435, 0.502, 1),
     },
     "ghost": {
         "bg": (0, 0, 0, 0),
         "down": (1, 1, 1, 0.07),
         "selected": _ACCENT_SOFT,
+        "selected_text": _TEXT,
         "disabled_bg": (0, 0, 0, 0),
         "text": _GHOST_TEXT,
-        "disabled_text": (0.361, 0.396, 0.463, 1),
+        "disabled_text": (0.322, 0.353, 0.416, 1),
     },
     "row": {
         "bg": _SURFACE,
         "down": _SURFACE_DOWN,
         "selected": _ACCENT_SOFT,
+        "selected_text": _TEXT,
         "disabled_bg": _SURFACE,
         "text": _TEXT,
         "disabled_text": _MUTED,
     },
+    "chip": {
+        "bg": (0.098, 0.114, 0.149, 0.92),
+        "down": _SURFACE_DOWN,
+        "selected": _ACCENT_SOFT,
+        "selected_text": _ACCENT,
+        "disabled_bg": (0.086, 0.098, 0.125, 1),
+        "text": _MUTED,
+        "disabled_text": (0.373, 0.404, 0.467, 1),
+    },
 }
 
 _STATUS_STYLES = {
-    "info": (_INFO_BG, _TEXT),
-    "success": (_SUCCESS_BG, _SUCCESS),
-    "error": (_ERROR_BG, _ERROR),
-    "warning": (_WARNING_BG, _WARNING),
+    "info": ((0.086, 0.102, 0.137, 0.82), _GHOST_TEXT, _ACCENT),
+    "success": ((0.055, 0.145, 0.118, 0.82), (0.561, 0.933, 0.788, 1), _SUCCESS),
+    "error": ((0.180, 0.075, 0.090, 0.86), (0.992, 0.663, 0.663, 1), _ERROR),
+    "warning": ((0.180, 0.125, 0.055, 0.86), (0.984, 0.808, 0.478, 1), _WARNING),
+}
+
+_PROGRESS_COLORS = {
+    "accent": (_ACCENT, _ACCENT_2),
+    "success": (_SUCCESS, (0.643, 0.969, 0.831, 1)),
+    "error": (_ERROR, (1.0, 0.682, 0.682, 1)),
 }
 
 _DOWNLOAD_STATUS_LABELS = {
@@ -148,6 +181,15 @@ _DOWNLOAD_STATUS_LABELS = {
     "failed": "Fallito",
     "timed_out": "Tempo scaduto",
 }
+
+_POSTER_PALETTE = (
+    ((0.290, 0.227, 0.694), (0.565, 0.412, 0.980)),
+    ((0.114, 0.325, 0.612), (0.239, 0.565, 0.949)),
+    ((0.075, 0.400, 0.400), (0.200, 0.702, 0.651)),
+    ((0.451, 0.243, 0.094), (0.839, 0.494, 0.208)),
+    ((0.478, 0.137, 0.263), (0.902, 0.337, 0.478)),
+    ((0.243, 0.180, 0.494), (0.478, 0.353, 0.867)),
+)
 
 
 def _truncate(value: object, limit: int = 160) -> str:
@@ -218,7 +260,7 @@ def _style_android_system_bars() -> None:
         window = activity.getWindow()
         layout = autoclass("android.view.WindowManager$LayoutParams")
         window.addFlags(layout.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-        color = autoclass("android.graphics.Color").parseColor("#0B0D12")
+        color = autoclass("android.graphics.Color").parseColor("#050609")
         window.setStatusBarColor(color)
         window.setNavigationBarColor(color)
     except Exception:
@@ -239,13 +281,6 @@ def _destination_hint() -> str:
     return PATHS["output"]
 
 
-def _destination_markup() -> str:
-    return (
-        "[color=" + _MUTED_HEX + "]Salva in:[/color] "
-        + escape_markup(_destination_hint())
-    )
-
-
 def _can_pick_directory() -> bool:
     if not os.environ.get("ANDROID_ARGUMENT"):
         return False
@@ -257,12 +292,259 @@ def _can_pick_directory() -> bool:
         return False
 
 
+def _poster_initials(name: str) -> str:
+    words = [
+        word for word in _clean_text(name).split()
+        if any(char.isalnum() for char in word)
+    ]
+    if not words:
+        return "?"
+    if len(words) == 1:
+        return words[0][:2].upper()
+    return (words[0][0] + words[1][0]).upper()
+
+
+def _poster_colors(name: str):
+    seed = 0
+    for char in name:
+        seed = (seed * 31 + ord(char)) & 0xFFFFFFFF
+    return _POSTER_PALETTE[seed % len(_POSTER_PALETTE)]
+
+
+def _backdrop_texture() -> Texture:
+    """Build a small vertical gradient with a warm glow near the header.
+
+    The 64×128 texture is stretched to the window, which keeps startup cheap
+    while giving the app a soft, modern backdrop.
+    """
+    width, height = 64, 128
+    data = bytearray(width * height * 4)
+    for row in range(height):
+        t = row / (height - 1)
+        base = [
+            _BG_BOTTOM[channel]
+            + (_BG_TOP[channel] - _BG_BOTTOM[channel]) * t
+            for channel in range(3)
+        ]
+        for col in range(width):
+            dx = ((col + 0.5) / width - 0.5) / 0.66
+            dy = (t - 1.0) / 0.62
+            glow = max(0.0, 1.0 - (dx * dx + dy * dy))
+            glow = glow * glow * 0.55
+            values = (
+                min(1.0, base[0] + 0.26 * glow),
+                min(1.0, base[1] + 0.055 * glow),
+                min(1.0, base[2] + 0.105 * glow),
+            )
+            index = (row * width + col) * 4
+            data[index] = int(values[0] * 255)
+            data[index + 1] = int(values[1] * 255)
+            data[index + 2] = int(values[2] * 255)
+            data[index + 3] = 255
+
+    texture = Texture.create(size=(width, height), colorfmt="rgba")
+    texture.blit_buffer(bytes(data), colorfmt="rgba", bufferfmt="ubyte")
+    texture.mag_filter = "linear"
+    texture.min_filter = "linear"
+    return texture
+
+
+# ── icons ─────────────────────────────────────────────────────────────────
+class Icon(Widget):
+    """Small vector icon drawn with canvas instructions.
+
+    Using vector shapes keeps the APK asset-free and lets the icons inherit the
+    theme colours (including dimming when a parent button is disabled).
+    """
+
+    def __init__(self, kind: str, *, color=_TEXT,
+                 size=(dp(18), dp(18)), line_width=dp(1.7), **kwargs):
+        kwargs.setdefault("size_hint", (None, None))
+        kwargs.setdefault("size", size)
+        super().__init__(**kwargs)
+        self._kind = kind
+        with self.canvas:
+            self._c1 = Color(*color)
+            self._l1 = Line(width=line_width, cap="round", joint="round")
+            self._c2 = Color(*color)
+            self._l2 = Line(width=line_width, cap="round", joint="round")
+            self._c3 = Color(*color)
+            self._l3 = Line(width=line_width, cap="round", joint="round")
+            self._c4 = Color(*color)
+            self._tri = Triangle(points=[0, 0, 0, 0, 0, 0])
+            self._c5 = Color(*color)
+            self._ellipse = Ellipse(pos=(0, 0), size=(0, 0))
+
+        self.bind(pos=self._paint, size=self._paint)
+        self._paint()
+
+    def set_color(self, color) -> None:
+        for instruction in (self._c1, self._c2, self._c3, self._c4, self._c5):
+            instruction.rgba = color
+
+    def _paint(self, *_args):
+        x, y = self.pos
+        width, height = self.size
+        cx = x + width / 2.0
+        cy = y + height / 2.0
+        s = min(width, height)
+
+        # Clear the previous shape; each Line can only hold one primitive.
+        for line in (self._l1, self._l2, self._l3):
+            line.points = []
+        self._tri.points = [0, 0, 0, 0, 0, 0]
+        self._ellipse.pos = (0, 0)
+        self._ellipse.size = (0, 0)
+
+        kind = self._kind
+        if kind == "search":
+            radius = s * 0.28
+            self._l1.circle = (cx - s * 0.06, cy + s * 0.06, radius)
+            self._l2.points = [
+                cx + radius * 0.55, cy - radius * 0.55,
+                cx + s * 0.36, cy - s * 0.36,
+            ]
+        elif kind == "chevron":
+            self._l1.points = [
+                cx - s * 0.16, cy + s * 0.17,
+                cx + s * 0.14, cy,
+                cx - s * 0.16, cy - s * 0.17,
+            ]
+        elif kind == "download":
+            self._l1.points = [cx, cy + s * 0.32, cx, cy - s * 0.06]
+            self._l2.points = [
+                cx - s * 0.31, cy - s * 0.36,
+                cx + s * 0.31, cy - s * 0.36,
+            ]
+            self._tri.points = [
+                cx - s * 0.23, cy + s * 0.04,
+                cx + s * 0.23, cy + s * 0.04,
+                cx, cy - s * 0.24,
+            ]
+        elif kind == "folder":
+            self._l1.rounded_rectangle = (
+                x + s * 0.10, y + s * 0.20,
+                s * 0.80, s * 0.52, s * 0.10,
+            )
+            self._l2.points = [
+                x + s * 0.22, y + s * 0.72,
+                x + s * 0.22, y + s * 0.80,
+                x + s * 0.44, y + s * 0.80,
+                x + s * 0.51, y + s * 0.72,
+            ]
+        elif kind == "close":
+            self._l1.points = [
+                cx - s * 0.21, cy - s * 0.21,
+                cx + s * 0.21, cy + s * 0.21,
+            ]
+            self._l2.points = [
+                cx + s * 0.21, cy - s * 0.21,
+                cx - s * 0.21, cy + s * 0.21,
+            ]
+        elif kind == "reset":
+            self._l1.circle = (
+                cx, cy, s * 0.28, 40, 330, 32,
+            )
+            self._tri.points = [
+                cx + s * 0.15, cy + s * 0.34,
+                cx + s * 0.33, cy + s * 0.24,
+                cx + s * 0.14, cy + s * 0.13,
+            ]
+        elif kind == "tv":
+            self._l1.rounded_rectangle = (
+                x + s * 0.12, y + s * 0.24,
+                s * 0.76, s * 0.50, s * 0.09,
+            )
+            self._l2.points = [
+                cx - s * 0.17, y + s * 0.83,
+                cx + s * 0.17, y + s * 0.83,
+            ]
+            self._l3.points = [
+                cx - s * 0.17, y + s * 0.83,
+                cx + s * 0.17, y + s * 0.83,
+            ]
+        elif kind == "check":
+            self._l1.points = [
+                cx - s * 0.30, cy,
+                cx - s * 0.08, cy - s * 0.22,
+                cx + s * 0.32, cy + s * 0.22,
+            ]
+        elif kind == "play":
+            self._tri.points = [
+                cx - s * 0.20, cy + s * 0.28,
+                cx - s * 0.20, cy - s * 0.28,
+                cx + s * 0.30, cy,
+            ]
+
+
+class IconButton(Button):
+    """Square/circular button whose background and icon are canvas-drawn."""
+
+    def __init__(self, kind: str, *, icon_color=_TEXT, icon_size=dp(18),
+                 variant="secondary", radius=None, **kwargs):
+        size = kwargs.pop("size", (dp(44), dp(44)))
+        button_radius = radius if radius is not None else min(size) / 2.0
+        self._icon_color = icon_color
+        kwargs.setdefault("size_hint", (None, None))
+        kwargs.setdefault("background_normal", "")
+        kwargs.setdefault("background_down", "")
+        kwargs.setdefault("background_disabled_normal", "")
+        kwargs.setdefault("background_disabled_down", "")
+        kwargs.setdefault("background_color", (0, 0, 0, 0))
+        super().__init__(text="", size=size, **kwargs)
+        self._variant = variant
+        self._radius = button_radius
+
+        style = _BUTTON_STYLES.get(variant, _BUTTON_STYLES["secondary"])
+        with self.canvas.before:
+            self._bg_color = Color(*style["bg"])
+            self._bg_rect = RoundedRectangle(radius=[button_radius])
+
+        self._icon = Icon(
+            kind,
+            color=icon_color,
+            size=(icon_size, icon_size),
+            line_width=dp(1.8),
+        )
+        self.add_widget(self._icon)
+
+        self.bind(
+            pos=self._paint,
+            size=self._paint,
+            state=self._paint,
+            disabled=self._paint,
+        )
+        self._paint()
+
+    def _paint(self, *_args):
+        style = _BUTTON_STYLES.get(self._variant, _BUTTON_STYLES["secondary"])
+        if self.disabled:
+            background = style["disabled_bg"]
+            icon_color = style["disabled_text"]
+        elif self.state == "down":
+            background = style["down"]
+            icon_color = style["text"]
+        else:
+            background = style["bg"]
+            icon_color = self._icon_color
+
+        self._bg_color.rgba = background
+        self._bg_rect.pos = self.pos
+        self._bg_rect.size = self.size
+        self._bg_rect.radius = [self._radius]
+        self._icon.set_color(icon_color)
+        self._icon.pos = (
+            self.x + (self.width - self._icon.width) / 2.0,
+            self.y + (self.height - self._icon.height) / 2.0,
+        )
+
+
 # ── themed widgets ────────────────────────────────────────────────────────
 class RoundedButton(Button):
     """Button with a canvas-drawn rounded background.
 
-    Plain Kivy widgets are used on purpose: the Android v1 build avoids
-    KivyMD while still getting consistent colours and press feedback.
+    Plain Kivy widgets are used on purpose: the Android build avoids KivyMD
+    while still getting consistent colours and press feedback.
     """
 
     selected = BooleanProperty(False)
@@ -300,10 +582,10 @@ class RoundedButton(Button):
             foreground = style["disabled_text"]
         elif self.state == "down":
             background = style["down"]
-            foreground = style["text"]
+            foreground = style["selected_text"]
         elif self.selected:
             background = style["selected"]
-            foreground = style["text"]
+            foreground = style["selected_text"]
         else:
             background = style["bg"]
             foreground = style["text"]
@@ -316,16 +598,18 @@ class RoundedButton(Button):
 
 
 class RowButton(RoundedButton):
-    """Left-aligned list row with an accent marker when selected."""
+    """List row with an optional accent marker when selected."""
 
-    def __init__(self, text: str = "", **kwargs):
+    def __init__(self, text: str = "", *, marker: bool = True, radius=dp(13),
+                 **kwargs):
+        self._show_marker = marker
         kwargs.setdefault("markup", True)
         kwargs.setdefault("halign", "left")
         kwargs.setdefault("valign", "middle")
         kwargs.setdefault("shorten", True)
         kwargs.setdefault("shorten_from", "right")
         kwargs.setdefault("max_lines", 1)
-        super().__init__(text=text, variant="row", radius=dp(12), **kwargs)
+        super().__init__(text=text, variant="row", radius=radius, **kwargs)
         _fit_text(self, dp(32))
 
         with self.canvas.before:
@@ -337,79 +621,85 @@ class RowButton(RoundedButton):
         self._paint_row()
 
     def _paint_row(self, *_args):
-        self._marker_color.rgba = _ACCENT if self.selected else (0, 0, 0, 0)
-        self._marker.pos = (self.x + dp(2), self.y + dp(11))
-        self._marker.size = (dp(3), max(0.0, self.height - dp(22)))
+        if self._show_marker and self.selected:
+            self._marker_color.rgba = _ACCENT
+            self._marker.pos = (self.x + dp(2), self.y + dp(11))
+            self._marker.size = (dp(3), max(0.0, self.height - dp(22)))
+        else:
+            self._marker_color.rgba = (0, 0, 0, 0)
+            self._marker.size = (0, 0)
 
 
-class ThemedSpinnerOption(RoundedButton):
+class SelectableRow(RowButton):
+    """Rounded row that gains an accent outline when selected."""
+
     def __init__(self, **kwargs):
-        kwargs.setdefault("size_hint_y", None)
-        kwargs.setdefault("height", dp(44))
-        super().__init__(
-            variant="row",
-            radius=dp(8),
-            font_size="13sp",
-            **kwargs,
+        kwargs.setdefault("marker", False)
+        super().__init__(text="", radius=dp(14), **kwargs)
+
+        with self.canvas.after:
+            self._outline_color = Color(*_BORDER_SOFT)
+            self._outline = Line(width=dp(1))
+
+        self.bind(pos=self._paint_outline, size=self._paint_outline,
+                  selected=self._paint_outline)
+        self._paint_outline()
+
+    def _paint_outline(self, *_args):
+        selected = bool(self.selected)
+        self._outline_color.rgba = (
+            (*_ACCENT[:3], 0.88) if selected else _BORDER_SOFT
+        )
+        self._outline.width = dp(1.3) if selected else dp(1.0)
+        self._outline.rounded_rectangle = (
+            self.x + dp(0.5),
+            self.y + dp(0.5),
+            max(0.0, self.width - dp(1)),
+            max(0.0, self.height - dp(1)),
+            self._radius,
         )
 
 
-class ThemedSpinner(Spinner):
-    def __init__(self, **kwargs):
-        kwargs.setdefault("background_normal", "")
-        kwargs.setdefault("background_down", "")
-        kwargs.setdefault("background_disabled_normal", "")
-        kwargs.setdefault("background_disabled_down", "")
-        kwargs.setdefault("background_color", (0, 0, 0, 0))
-        kwargs.setdefault("font_size", "13sp")
-        kwargs.setdefault("color", _TEXT)
-        kwargs.setdefault("option_cls", ThemedSpinnerOption)
-        super().__init__(**kwargs)
+class ChipButton(RoundedButton):
+    """Compact pill-shaped toggle used for services and seasons."""
+
+    def __init__(self, text: str = "", **kwargs):
+        kwargs.setdefault("size_hint", (None, None))
+        kwargs.setdefault("height", dp(34))
+        kwargs.setdefault("font_size", "11sp")
+        super().__init__(text, variant="chip", radius=dp(10), **kwargs)
+        self.bind(texture_size=self._resize)
+        self._resize()
 
         with self.canvas.before:
-            self._bg_color = Color(*_SURFACE_HI)
-            self._bg_rect = RoundedRectangle(radius=[dp(13)])
-            self._chevron_color = Color(*_MUTED)
-            self._chevron = Triangle()
+            self._edge_color = Color(*_BORDER)
+            self._edge = Line(width=dp(1))
 
-        self.bind(pos=self._paint, size=self._paint, state=self._paint,
-                  disabled=self._paint)
-        self._paint()
+        self.bind(pos=self._paint_edge, size=self._paint_edge,
+                  selected=self._paint_edge)
+        self._paint_edge()
 
-    def _paint(self, *_args):
-        if self.disabled:
-            background = (0.094, 0.110, 0.141, 1)
-            foreground = (0.447, 0.486, 0.549, 1)
-            chevron = (0.361, 0.396, 0.463, 1)
-        elif self.state == "down":
-            background = _SURFACE_DOWN
-            foreground = _TEXT
-            chevron = _TEXT
-        else:
-            background = _SURFACE_HI
-            foreground = _TEXT
-            chevron = _MUTED
+    def _resize(self, *_args):
+        self.width = max(dp(48), self.texture_size[0] + dp(28))
 
-        self._bg_color.rgba = background
-        self._bg_rect.pos = self.pos
-        self._bg_rect.size = self.size
-        self._chevron_color.rgba = chevron
-
-        # Small downward triangle hinting that the control opens a menu.
-        right = self.right - dp(13)
-        cy = self.center_y
-        self._chevron.points = [
-            right - dp(9), cy + dp(2.5),
-            right, cy + dp(2.5),
-            right - dp(4.5), cy - dp(2.5),
-        ]
-        self.color = foreground
+    def _paint_edge(self, *_args):
+        selected = bool(self.selected)
+        self._edge_color.rgba = (
+            (*_ACCENT[:3], 0.65) if selected else _BORDER
+        )
+        self._edge.rounded_rectangle = (
+            self.x + dp(0.5),
+            self.y + dp(0.5),
+            max(0.0, self.width - dp(1)),
+            max(0.0, self.height - dp(1)),
+            dp(10),
+        )
 
 
 class ThemedTextInput(TextInput):
     """TextInput without the default atlas background, with focus outline."""
 
-    def __init__(self, **kwargs):
+    def __init__(self, *, flat: bool = False, **kwargs):
         kwargs.setdefault("background_normal", "")
         kwargs.setdefault("background_active", "")
         kwargs.setdefault("background_disabled_normal", "")
@@ -421,7 +711,10 @@ class ThemedTextInput(TextInput):
         kwargs.setdefault("selection_color", (*_ACCENT[:3], 0.35))
         kwargs.setdefault("font_size", "15sp")
         kwargs.setdefault("padding", [dp(13), dp(11)])
+        self._flat = flat
         super().__init__(**kwargs)
+        if flat:
+            return
 
         # TextInput draws its caret and its hint/foreground colour in
         # ``canvas.before``.  Insert our background at the very start of that
@@ -456,7 +749,7 @@ class ThemedTextInput(TextInput):
 
 
 class Card(BoxLayout):
-    """Rounded surface with a one-pixel border."""
+    """Rounded translucent surface with a one-pixel border."""
 
     def __init__(self, *, bg=_SURFACE, border=_BORDER, radius=dp(16), **kwargs):
         super().__init__(**kwargs)
@@ -479,71 +772,106 @@ class Card(BoxLayout):
             max(0.0, self.height - dp(2)),
         )
 
+    def set_border(self, color) -> None:
+        self._border_color.rgba = color
+
+
+class SearchCard(Card):
+    """Search surface whose border brightens while the field has focus."""
+
+    def set_focused(self, focused: bool) -> None:
+        self.set_border(_ACCENT if focused else _BORDER)
+
 
 class StatusBanner(Label):
-    """Small tinted banner used for search/download feedback."""
+    """Slim tinted banner used for search/download feedback."""
 
     def __init__(self, **kwargs):
         kwargs.setdefault("size_hint_y", None)
-        kwargs.setdefault("height", dp(42))
-        kwargs.setdefault("font_size", "12sp")
-        kwargs.setdefault("color", _TEXT)
+        kwargs.setdefault("height", dp(36))
+        kwargs.setdefault("font_size", "11sp")
+        kwargs.setdefault("color", _GHOST_TEXT)
         kwargs.setdefault("halign", "left")
         kwargs.setdefault("valign", "middle")
-        kwargs.setdefault("max_lines", 2)
-        kwargs.setdefault("shorten", False)
+        kwargs.setdefault("padding", [dp(26), dp(2), dp(14), dp(2)])
+        kwargs.setdefault("max_lines", 1)
+        kwargs.setdefault("shorten", True)
+        kwargs.setdefault("shorten_from", "right")
         super().__init__(**kwargs)
-        _fit_text(self, dp(24))
+        _fit_text(self)
 
         with self.canvas.before:
-            self._bg_color = Color(*_INFO_BG)
-            self._bg_rect = RoundedRectangle(radius=[dp(10)])
-            self._marker_color = Color(*_TEXT)
-            self._marker = RoundedRectangle(radius=[dp(1.5)])
+            self._bg_color = Color(*_STATUS_STYLES["info"][0])
+            self._bg_rect = RoundedRectangle(radius=[dp(11)])
+            self._dot_color = Color(*_STATUS_STYLES["info"][2])
+            self._dot = Ellipse()
 
-        self.bind(pos=self._paint, size=self._paint)
+        self.bind(pos=self._paint, size=self._paint,
+                  texture_size=self._sync_height)
         self._paint()
+
+    def _sync_height(self, *_args):
+        text_height = self.texture_size[1]
+        self.height = max(dp(36), min(dp(54), text_height + dp(14)))
 
     def _paint(self, *_args):
         self._bg_rect.pos = self.pos
         self._bg_rect.size = self.size
-        self._marker.pos = (self.x + dp(1), self.y + dp(8))
-        self._marker.size = (dp(3), max(0.0, self.height - dp(16)))
+        radius = dp(3.2)
+        self._dot.pos = (
+            self.x + dp(13) - radius,
+            self.y + self.height / 2.0 - radius,
+        )
+        self._dot.size = (radius * 2, radius * 2)
 
     def set_message(self, text: str, kind: str = "info") -> None:
-        background, foreground = _STATUS_STYLES.get(
+        background, foreground, dot = _STATUS_STYLES.get(
             kind, _STATUS_STYLES["info"]
         )
         self._bg_color.rgba = background
-        self._marker_color.rgba = foreground
+        self._dot_color.rgba = dot
         self.color = foreground
         self.text = text
 
 
 class ThemedProgressBar(Widget):
-    """Rounded two-tone progress track."""
+    """Rounded two-tone progress track with a soft glowing head."""
 
     value = NumericProperty(0)
     max = NumericProperty(100)
 
     def __init__(self, **kwargs):
         kwargs.setdefault("size_hint_y", None)
-        kwargs.setdefault("height", dp(8))
+        kwargs.setdefault("height", dp(7))
         super().__init__(**kwargs)
+        self._state = "accent"
 
         with self.canvas:
             self._track_color = Color(*_SURFACE_HI)
-            self._track = RoundedRectangle(radius=[dp(4)])
+            self._track = RoundedRectangle(radius=[dp(3.5)])
             self._fill_color = Color(*_ACCENT)
-            self._fill = RoundedRectangle(radius=[dp(4)])
+            self._fill = RoundedRectangle(radius=[dp(3.5)])
+            self._glow_color = Color(*_ACCENT_2[:3], 0.20)
+            self._glow = Ellipse()
+            self._knob_color = Color(*_ACCENT_2)
+            self._knob = Ellipse()
 
         self.bind(pos=self._paint, size=self._paint, value=self._paint,
                   max=self._paint)
         self._paint()
 
+    def set_state(self, state: str) -> None:
+        self._state = state if state in _PROGRESS_COLORS else "accent"
+        self._paint()
+
     def _paint(self, *_args):
         self._track.pos = self.pos
         self._track.size = self.size
+
+        fill, highlight = _PROGRESS_COLORS[self._state]
+        self._fill_color.rgba = fill
+        self._glow_color.rgba = (*highlight[:3], 0.20)
+        self._knob_color.rgba = highlight
 
         maximum = self.max or 100
         try:
@@ -552,113 +880,549 @@ class ThemedProgressBar(Widget):
             ratio = 0.0
         ratio = min(1.0, max(0.0, ratio))
 
+        width = self.width * ratio
         self._fill.pos = self.pos
-        self._fill.size = (self.width * ratio, self.height)
+        self._fill.size = (width, self.height)
+
+        if ratio <= 0.0:
+            self._glow.size = (0, 0)
+            self._knob.size = (0, 0)
+            return
+
+        head_x = min(self.x + self.width - dp(3), self.x + width)
+        head_y = self.y + self.height / 2.0
+        self._glow.pos = (head_x - dp(7), head_y - dp(7))
+        self._glow.size = (dp(14), dp(14))
+        self._knob.pos = (head_x - dp(3), head_y - dp(3))
+        self._knob.size = (dp(6), dp(6))
 
 
-class AccentRule(Widget):
-    """Vertical brand accent used next to the app title."""
+class BrandMark(Widget):
+    """Rounded app mark with a play glyph and a soft accent halo."""
 
     def __init__(self, **kwargs):
-        kwargs.setdefault("size_hint_x", None)
-        kwargs.setdefault("width", dp(4))
+        kwargs.setdefault("size_hint", (None, None))
+        kwargs.setdefault("size", (dp(36), dp(36)))
         super().__init__(**kwargs)
+
         with self.canvas:
-            self._color = Color(*_ACCENT)
-            self._rect = RoundedRectangle(radius=[dp(2)])
+            self._halo_color = Color(*_ACCENT[:3], 0.16)
+            self._halo = RoundedRectangle(radius=[dp(15)])
+            self._bg_color = Color(*_ACCENT)
+            self._bg = RoundedRectangle(radius=[dp(11)])
+            self._edge_color = Color(1, 1, 1, 0.10)
+            self._edge = Line(width=dp(1))
+            self._glyph_color = Color(*_TEXT)
+            self._glyph = Triangle(points=[0, 0, 0, 0, 0, 0])
+
         self.bind(pos=self._paint, size=self._paint)
         self._paint()
 
     def _paint(self, *_args):
-        self._rect.pos = (self.x, self.y + dp(8))
-        self._rect.size = (self.width, max(0.0, self.height - dp(16)))
+        side = min(self.width, self.height)
+        x = self.x + (self.width - side) / 2.0
+        y = self.y + (self.height - side) / 2.0
+
+        self._halo.pos = (x - dp(3), y - dp(3))
+        self._halo.size = (side + dp(6), side + dp(6))
+        self._bg.pos = (x, y)
+        self._bg.size = (side, side)
+        self._bg.radius = [side * 0.30]
+
+        self._edge.rounded_rectangle = (
+            x + dp(0.75), y + dp(0.75),
+            max(0.0, side - dp(1.5)), max(0.0, side - dp(1.5)),
+            side * 0.29,
+        )
+        self._glyph.points = [
+            x + side * 0.37, y + side * 0.27,
+            x + side * 0.37, y + side * 0.73,
+            x + side * 0.73, y + side * 0.50,
+        ]
 
 
-def _section_label(text: str) -> Label:
-    label = Label(
-        text=f"[b]{text}[/b]",
-        markup=True,
-        color=_MUTED,
-        font_size="10sp",
-        size_hint_y=None,
-        height=dp(18),
-        halign="left",
-        valign="middle",
-    )
-    return _fit_text(label, dp(32))
+class PillLabel(Label):
+    """Tiny rounded badge used for counters."""
+
+    def __init__(self, text: str = "", *, fg=_TEXT, bg=_ACCENT_DOWN, **kwargs):
+        kwargs.setdefault("size_hint", (None, None))
+        kwargs.setdefault("size", (dp(28), dp(18)))
+        kwargs.setdefault("font_size", "9sp")
+        kwargs.setdefault("bold", True)
+        kwargs.setdefault("color", fg)
+        kwargs.setdefault("halign", "center")
+        kwargs.setdefault("valign", "middle")
+        super().__init__(text=text, **kwargs)
+
+        with self.canvas.before:
+            self._pill_color = Color(*bg)
+            self._pill = RoundedRectangle(radius=[dp(7)])
+
+        self.bind(pos=self._paint, size=self._paint)
+        self._paint()
+
+    def _paint(self, *_args):
+        self._pill.pos = self.pos
+        self._pill.size = self.size
 
 
-def _placeholder_label(text: str) -> Label:
-    label = Label(
-        text=text,
-        color=_MUTED,
-        font_size="12sp",
-        size_hint_y=None,
-        height=dp(46),
-        halign="center",
-        valign="middle",
-    )
-    return _fit_text(label, dp(24))
+class SectionHeader(BoxLayout):
+    """Uppercase section label with an optional count badge and hairline."""
+
+    def __init__(self, title: str, **kwargs):
+        kwargs.setdefault("size_hint_y", None)
+        kwargs.setdefault("height", dp(26))
+        kwargs.setdefault("spacing", dp(8))
+        super().__init__(orientation="horizontal", **kwargs)
+
+        self._label = Label(
+            text=title.upper(),
+            bold=True,
+            color=_MUTED,
+            font_size="9.5sp",
+            halign="left",
+            valign="middle",
+            size_hint_x=1,
+        )
+        self.add_widget(_fit_text(self._label))
+        self._badge_holder = AnchorLayout(size_hint=(None, 1), width=0)
+        self._badge = PillLabel()
+        self._badge_holder.add_widget(self._badge)
+        self.add_widget(self._badge_holder)
+
+        with self.canvas.before:
+            self._rule_color = Color(*_BORDER_SOFT)
+            self._rule = Line(width=dp(1))
+        self.bind(pos=self._paint, size=self._paint)
+        self.set_count(None)
+
+    def _paint(self, *_args):
+        self._rule.points = [
+            self.x, self.y + dp(0.5),
+            self.x + self.width, self.y + dp(0.5),
+        ]
+
+    def set_count(self, count) -> None:
+        if count is None:
+            self._badge_holder.width = 0
+            self._badge.opacity = 0
+            self._badge.size = (0, 0)
+            self._badge.text = ""
+            return
+        self._badge.text = str(count)
+        self._badge.opacity = 1
+        self._badge.size = (dp(28), dp(18))
+        self._badge_holder.width = dp(30)
 
 
-class SearchResultButton(RowButton):
+class IconTile(Widget):
+    """Rounded icon holder used by empty states and dialogs."""
+
+    def __init__(self, kind: str, *, size=dp(58), icon_size=dp(26),
+                 bg=_SURFACE_HI, color=_MUTED, **kwargs):
+        kwargs.setdefault("size_hint", (None, None))
+        kwargs.setdefault("size", (size, size))
+        super().__init__(**kwargs)
+
+        with self.canvas.before:
+            self._bg_color = Color(*bg)
+            self._bg = RoundedRectangle(radius=[size * 0.32])
+
+        self._icon = Icon(kind, color=color, size=(icon_size, icon_size),
+                          line_width=dp(1.6))
+        self.add_widget(self._icon)
+        self.bind(pos=self._paint, size=self._paint)
+        self._paint()
+
+    def _paint(self, *_args):
+        self._bg.pos = self.pos
+        self._bg.size = self.size
+        self._bg.radius = [min(self.width, self.height) * 0.32]
+        self._icon.pos = (
+            self.x + (self.width - self._icon.width) / 2.0,
+            self.y + (self.height - self._icon.height) / 2.0,
+        )
+
+
+class EmptyState(BoxLayout):
+    """Centered icon + copy used for empty lists and the first launch."""
+
+    def __init__(self, title: str, subtitle: str = "", icon: str = "search",
+                 **kwargs):
+        kwargs.setdefault("orientation", "vertical")
+        kwargs.setdefault("size_hint_y", None)
+        kwargs.setdefault("height", dp(160))
+        kwargs.setdefault("spacing", dp(4))
+        kwargs.setdefault("padding", [0, dp(24), 0, dp(8)])
+        super().__init__(**kwargs)
+
+        icon_box = AnchorLayout(size_hint_y=None, height=dp(58))
+        icon_box.add_widget(IconTile(icon, size=dp(58), icon_size=dp(26)))
+        self.add_widget(icon_box)
+
+        title_label = Label(
+            text=title,
+            bold=True,
+            color=_GHOST_TEXT,
+            font_size="13sp",
+            halign="center",
+            valign="middle",
+            size_hint_y=None,
+            height=dp(20),
+        )
+        self.add_widget(_fit_text(title_label))
+
+        if subtitle:
+            subtitle_label = Label(
+                text=subtitle,
+                color=_MUTED,
+                font_size="10.5sp",
+                halign="center",
+                valign="middle",
+                size_hint_y=None,
+                height=dp(18),
+            )
+            self.add_widget(_fit_text(subtitle_label))
+
+
+class PosterTile(Widget):
+    """Tinted monogram poster placeholder (no remote images required)."""
+
+    def __init__(self, name: str, **kwargs):
+        kwargs.setdefault("size_hint", (None, None))
+        super().__init__(**kwargs)
+        base, highlight = _poster_colors(name)
+
+        with self.canvas.before:
+            self._base_color = Color(*base)
+            self._base = RoundedRectangle(radius=[dp(12)])
+            self._glow_color = Color(*highlight[:3], 0.38)
+            self._glow = Ellipse()
+
+        self._initial = Label(
+            text=_poster_initials(name),
+            bold=True,
+            color=_TEXT,
+            font_size="17sp",
+            halign="center",
+            valign="middle",
+            size_hint=(None, None),
+        )
+        self.add_widget(self._initial)
+
+        self.bind(pos=self._paint, size=self._paint)
+        self._paint()
+
+    def _paint(self, *_args):
+        self._base.pos = self.pos
+        self._base.size = self.size
+        self._base.radius = [min(self.width, self.height) * 0.23]
+
+        side = min(self.width, self.height)
+        glow_size = side * 0.66
+        self._glow.pos = (
+            self.x + self.width - glow_size - side * 0.12,
+            self.y + self.height - glow_size - side * 0.12,
+        )
+        self._glow.size = (glow_size, glow_size)
+
+        self._initial.size = (self.width, self.height)
+        self._initial.pos = self.pos
+        self._initial.text_size = (self.width, None)
+
+
+class MediaRow(SelectableRow):
+    """Search result row with monogram poster, title, metadata and chevron."""
+
     def __init__(self, entry: dict, on_pick, **kwargs):
         self.entry = entry
-        name = escape_markup(_clean_text(entry.get("name")) or "Senza titolo")
+        kwargs.setdefault("size_hint_y", None)
+        kwargs.setdefault("height", dp(76))
+        super().__init__(**kwargs)
+
+        name = _clean_text(entry.get("name")) or "Senza titolo"
         year = _clean_text(entry.get("year"))
         kind = "Serie" if entry.get("type") == "tv" else "Film"
-        meta = " · ".join(part for part in (year, kind) if part)
-        text = (
-            f"[b]{name}[/b]\n"
-            f"[color={_MUTED_HEX}][size=11sp]{meta}[/size][/color]"
+        meta_parts = [f"[color={_MUTED_HEX}]{escape_markup(year)}[/color]"] if year else []
+        meta_parts.append(f"[color={_ACCENT_HEX}]{kind}[/color]")
+
+        self._poster = PosterTile(name)
+        self._title = Label(
+            text=name,
+            bold=True,
+            color=_TEXT,
+            font_size="14.5sp",
+            halign="left",
+            valign="middle",
+            shorten=True,
+            shorten_from="right",
+            max_lines=1,
+            size_hint=(None, None),
         )
-        kwargs.setdefault("size_hint_y", None)
-        kwargs.setdefault("height", dp(60))
-        kwargs.setdefault("max_lines", 2)
-        super().__init__(text=text, **kwargs)
+        self._meta = Label(
+            text="   ".join(meta_parts),
+            markup=True,
+            color=_MUTED,
+            font_size="10.5sp",
+            halign="left",
+            valign="middle",
+            max_lines=1,
+            shorten=True,
+            shorten_from="right",
+            size_hint=(None, None),
+        )
+        self._chevron = Icon("chevron", color=_MUTED, size=(dp(15), dp(15)))
+
+        for child in (self._poster, self._title, self._meta, self._chevron):
+            self.add_widget(child)
+
+        self.bind(pos=self._layout, size=self._layout)
+        self._layout()
         self.bind(on_release=lambda *_: on_pick(entry))
 
+    def _layout(self, *_args):
+        center_y = self.y + self.height / 2.0
+        row_right = self.x + self.width
+        poster_side = min(dp(54), max(dp(40), self.height - dp(20)))
+        self._poster.size = (poster_side, poster_side)
+        self._poster.pos = (self.x + dp(11), center_y - poster_side / 2.0)
 
-class EpisodeButton(RowButton):
+        text_x = self._poster.x + self._poster.width + dp(12)
+        chevron_x = row_right - dp(18) - self._chevron.width / 2.0
+        self._chevron.pos = (chevron_x, center_y - self._chevron.height / 2.0)
+        text_width = max(0.0, chevron_x - dp(10) - text_x)
+
+        self._title.pos = (text_x, center_y - dp(2))
+        self._title.size = (text_width, dp(20))
+        self._title.text_size = (text_width, None)
+
+        self._meta.pos = (text_x, center_y - dp(19))
+        self._meta.size = (text_width, dp(16))
+        self._meta.text_size = (text_width, None)
+
+
+class NumberBadge(Widget):
+    """Small rounded index tile used by episode rows."""
+
+    def __init__(self, text: str, **kwargs):
+        kwargs.setdefault("size_hint", (None, None))
+        super().__init__(**kwargs)
+        with self.canvas.before:
+            self._bg_color = Color(*_SURFACE_HI)
+            self._bg = RoundedRectangle(radius=[dp(10)])
+        self._label = Label(
+            text=text,
+            bold=True,
+            color=_GHOST_TEXT,
+            font_size="12sp",
+            halign="center",
+            valign="middle",
+            size_hint=(None, None),
+        )
+        self.add_widget(self._label)
+        self.bind(pos=self._paint, size=self._paint)
+        self._paint()
+
+    def set_selected(self, selected: bool) -> None:
+        self._bg_color.rgba = _ACCENT if selected else _SURFACE_HI
+        self._label.color = _TEXT if selected else _GHOST_TEXT
+
+    def _paint(self, *_args):
+        self._bg.pos = self.pos
+        self._bg.size = self.size
+        self._label.pos = self.pos
+        self._label.size = self.size
+        self._label.text_size = (self.width, None)
+
+
+class EpisodeRow(SelectableRow):
     def __init__(self, season: int, episode: dict, on_pick, **kwargs):
         self.season = season
         self.index = int(episode.get("index") or 0)
-        name = escape_markup(
-            _clean_text(episode.get("name"))
-            or f"Episodio {self.index}"
-        )
-        text = (
-            f"[b]E{self.index:02d}[/b]   "
-            f"[color={_MUTED_HEX}]{name}[/color]"
-        )
         kwargs.setdefault("size_hint_y", None)
-        kwargs.setdefault("height", dp(46))
-        kwargs.setdefault("max_lines", 1)
-        super().__init__(text=text, **kwargs)
+        kwargs.setdefault("height", dp(56))
+        super().__init__(**kwargs)
+
+        name = _clean_text(episode.get("name")) or f"Episodio {self.index}"
+        self._badge = NumberBadge(f"{self.index:02d}")
+        self._name = Label(
+            text=name,
+            color=_TEXT,
+            font_size="13sp",
+            halign="left",
+            valign="middle",
+            shorten=True,
+            shorten_from="right",
+            max_lines=1,
+            size_hint=(None, None),
+        )
+        self.add_widget(self._badge)
+        self.add_widget(self._name)
+
+        self.bind(pos=self._layout, size=self._layout, selected=self._sync_badge)
+        self._layout()
         self.bind(on_release=lambda *_: on_pick(season, episode))
+
+    def _layout(self, *_args):
+        center_y = self.y + self.height / 2.0
+        side = min(dp(34), max(dp(28), self.height - dp(18)))
+        self._badge.size = (side, side)
+        self._badge.pos = (self.x + dp(11), center_y - side / 2.0)
+
+        text_x = self._badge.x + self._badge.width + dp(12)
+        text_width = max(0.0, self.x + self.width - dp(14) - text_x)
+        self._name.pos = (text_x, center_y - dp(10))
+        self._name.size = (text_width, dp(20))
+        self._name.text_size = (text_width, None)
+
+    def _sync_badge(self, *_args):
+        self._badge.set_selected(bool(self.selected))
+
+
+class DestinationPopup(Popup):
+    """Themed dialog for the export folder."""
+
+    def __init__(self, root_widget, **kwargs):
+        kwargs.setdefault("title", "")
+        super().__init__(
+            size_hint=(None, None),
+            width=min(dp(420), Window.width * 0.90),
+            height=dp(272),
+            auto_dismiss=True,
+            separator_height=0,
+            background_color=(0, 0, 0, 0),
+            **kwargs,
+        )
+        self._root = root_widget
+
+        card = Card(
+            orientation="vertical",
+            bg=_SURFACE_SOLID,
+            radius=dp(20),
+            padding=[dp(18), dp(16), dp(18), dp(16)],
+            spacing=dp(10),
+        )
+
+        header = BoxLayout(size_hint_y=None, height=dp(32), spacing=dp(8))
+        header.add_widget(Icon("folder", color=_ACCENT, size=(dp(20), dp(20))))
+        title = Label(
+            text="Cartella di salvataggio",
+            bold=True,
+            color=_TEXT,
+            font_size="15sp",
+            halign="left",
+            valign="middle",
+        )
+        header.add_widget(_fit_text(title))
+        close_button = IconButton(
+            "close", variant="ghost", size=(dp(32), dp(32)),
+            icon_size=dp(14), radius=dp(10),
+        )
+        close_button.bind(on_release=lambda *_: self.dismiss())
+        header.add_widget(close_button)
+        card.add_widget(header)
+
+        self.path_label = Label(
+            text=_destination_hint(),
+            color=_GHOST_TEXT,
+            font_size="12sp",
+            halign="left",
+            valign="top",
+            size_hint_y=1,
+        )
+        card.add_widget(_fit_text(self.path_label))
+
+        note = Label(
+            text="I video completati vengono esportati in questa cartella.",
+            color=_MUTED,
+            font_size="10.5sp",
+            halign="left",
+            valign="middle",
+            size_hint_y=None,
+            height=dp(30),
+        )
+        card.add_widget(_fit_text(note))
+
+        choose = RoundedButton(
+            text="Scegli cartella",
+            variant="primary",
+            font_size="13sp",
+            bold=True,
+            size_hint_y=None,
+            height=dp(44),
+        )
+        choose.bind(on_release=self._choose)
+        card.add_widget(choose)
+
+        actions = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(8))
+        reset = RoundedButton(
+            text="Predefinita",
+            variant="ghost",
+            font_size="12sp",
+            disabled=not _can_pick_directory(),
+        )
+        reset.bind(on_release=self._reset)
+        actions.add_widget(reset)
+        close = RoundedButton(
+            text="Chiudi",
+            variant="secondary",
+            font_size="12sp",
+        )
+        close.bind(on_release=lambda *_: self.dismiss())
+        actions.add_widget(close)
+        card.add_widget(actions)
+
+        if not _can_pick_directory():
+            choose.disabled = True
+            hint = Label(
+                text="Selettore disponibile solo su Android.",
+                color=_MUTED,
+                font_size="10sp",
+                halign="left",
+                valign="middle",
+                size_hint_y=None,
+                height=dp(18),
+            )
+            card.add_widget(_fit_text(hint))
+
+        self.content = card
+
+    def _choose(self, *_args):
+        self.dismiss()
+        self._root.choose_destination()
+
+    def _reset(self, *_args):
+        self._root.reset_destination()
+        self.path_label.text = _destination_hint()
 
 
 class MobileRoot(BoxLayout):
     def __init__(self, **kwargs):
         super().__init__(
             orientation="vertical",
-            padding=[dp(10), dp(8), dp(10), dp(8)],
+            padding=[dp(12), dp(10), dp(12), dp(10)],
             spacing=dp(8),
             **kwargs,
         )
 
         self.service_ids: dict[str, str] = {}
+        self.service = "streamingcommunity"
         self.entry: dict | None = None
         self.selection: tuple[int, int] | None = None
         self.seasons: dict[int, list[dict]] = {}
         self.download_id: str | None = None
         self._busy = False
         self._wakelock = WakeLock()
-        self._result_buttons: list[SearchResultButton] = []
-        self._episode_buttons: list[EpisodeButton] = []
+        self._result_buttons: list[MediaRow] = []
+        self._episode_buttons: list[EpisodeRow] = []
+        self._service_buttons: list[ChipButton] = []
+        self._season_chips: list[ChipButton] = []
+        self._destination_popup: DestinationPopup | None = None
 
+        self._build_backdrop()
         self._build_header()
-        self._build_destination()
+        self._build_search()
+        self._build_status()
         self._build_main()
         self._build_download_bar()
 
@@ -667,132 +1431,168 @@ class MobileRoot(BoxLayout):
             hint, "warning" if hint.startswith("Attenzione") else "info"
         )
         self._sync_download_button()
+        self._set_progress("Pronto", percent="0%")
 
         Clock.schedule_interval(self._poll_download, 0.5)
 
     # ── layout ────────────────────────────────────────────────────────────
-    def _build_header(self):
-        brand = BoxLayout(size_hint_y=None, height=dp(30), spacing=dp(9))
-        brand.add_widget(AccentRule())
+    def _build_backdrop(self):
+        with self.canvas.before:
+            self._backdrop_color = Color(1, 1, 1, 1)
+            self._backdrop = Rectangle(texture=_backdrop_texture())
+        self.bind(pos=self._paint_backdrop, size=self._paint_backdrop)
+        self._paint_backdrop()
 
+    def _paint_backdrop(self, *_args):
+        self._backdrop.pos = self.pos
+        self._backdrop.size = self.size
+
+    def _build_header(self):
+        header = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(10))
+
+        brand = BrandMark(pos_hint={"center_y": 0.5})
+        brand.size_hint_y = None
+        brand.size = (dp(38), dp(38))
+        header.add_widget(brand)
+
+        titles = BoxLayout(
+            orientation="vertical",
+            size_hint_y=None,
+            height=dp(40),
+            pos_hint={"center_y": 0.5},
+            spacing=dp(0),
+        )
         title = Label(
-            text="[b]StreamingCommunity[/b]",
+            text=(
+                "[b]Streaming[/b]"
+                f"[color={_ACCENT_HEX}][b]Community[/b][/color]"
+            ),
             markup=True,
             color=_TEXT,
-            font_size="19sp",
+            font_size="17sp",
             halign="left",
             valign="middle",
             shorten=True,
             shorten_from="right",
             max_lines=1,
+            size_hint_y=None,
+            height=dp(24),
         )
-        brand.add_widget(_fit_text(title))
-        self.title_label = title
-
-        badge = Label(
-            text="MOBILE",
+        titles.add_widget(_fit_text(title))
+        subtitle = Label(
+            text="DOWNLOADER & STREAMER",
             color=_MUTED,
-            font_size="9sp",
+            font_size="8.5sp",
             bold=True,
-            size_hint_x=None,
-            width=dp(54),
-            halign="right",
+            halign="left",
             valign="middle",
+            max_lines=1,
+            size_hint_y=None,
+            height=dp(14),
         )
-        brand.add_widget(_fit_text(badge))
-        self.add_widget(brand)
+        titles.add_widget(_fit_text(subtitle))
+        header.add_widget(titles)
 
-        row = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(7))
-        self.service_spinner = ThemedSpinner(
-            text="StreamingCommunity",
-            font_size="12sp",
-            size_hint_x=None,
-            width=dp(142),
+        self.destination_button = IconButton(
+            "folder",
+            variant="secondary",
+            icon_color=_GHOST_TEXT,
+            size=(dp(38), dp(38)),
+            icon_size=dp(18),
+            pos_hint={"center_y": 0.5},
         )
-        for service in api.list_services():
+        self.destination_button.bind(on_release=lambda *_: self.open_destination())
+        header.add_widget(self.destination_button)
+
+        self.add_widget(header)
+
+    def _build_search(self):
+        card = SearchCard(
+            orientation="vertical",
+            size_hint_y=None,
+            height=dp(108),
+            padding=[dp(12), dp(10), dp(12), dp(10)],
+            spacing=dp(8),
+        )
+        self.search_card = card
+
+        service_scroll = ScrollView(
+            size_hint_y=None,
+            height=dp(34),
+            do_scroll_y=False,
+            do_scroll_x=True,
+            bar_width=0,
+        )
+        services = BoxLayout(
+            orientation="horizontal",
+            size_hint=(None, None),
+            height=dp(34),
+            spacing=dp(7),
+        )
+        services.bind(minimum_width=services.setter("width"))
+
+        services_info = api.list_services()
+        service_ids = {item["id"] for item in services_info}
+        if services_info and self.service not in service_ids:
+            self.service = services_info[0]["id"]
+
+        for service in services_info:
             self.service_ids[service["label"]] = service["id"]
-            self.service_spinner.values.append(service["label"])
-        row.add_widget(self.service_spinner)
+            chip = ChipButton(text=service["label"])
+            chip.service_id = service["id"]
+            chip.bind(on_release=lambda btn: self._select_service(btn.service_id))
+            chip.selected = service["id"] == self.service
+            self._service_buttons.append(chip)
+            services.add_widget(chip)
 
+        if not self._service_buttons:
+            self.service_ids["StreamingCommunity"] = "streamingcommunity"
+            chip = ChipButton(text="StreamingCommunity", selected=True)
+            chip.service_id = "streamingcommunity"
+            chip.bind(on_release=lambda btn: self._select_service(btn.service_id))
+            self._service_buttons.append(chip)
+            services.add_widget(chip)
+
+        service_scroll.add_widget(services)
+        card.add_widget(service_scroll)
+
+        row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(8))
         self.query_input = ThemedTextInput(
-            hint_text="Titolo…",
+            flat=True,
+            hint_text="Cerca un film o una serie…",
             multiline=False,
             write_tab=False,
+            font_size="14sp",
+            padding=[dp(6), dp(12), dp(6), dp(12)],
         )
         self.query_input.bind(on_text_validate=lambda *_: self.search())
+        self.query_input.bind(
+            focus=lambda _input, focused: card.set_focused(bool(focused))
+        )
         row.add_widget(self.query_input)
 
-        self.search_button = RoundedButton(
-            text="Cerca",
+        self.search_button = IconButton(
+            "search",
             variant="primary",
-            size_hint_x=None,
-            width=dp(68),
-            font_size="13sp",
-            bold=True,
+            icon_color=_TEXT,
+            size=(dp(44), dp(44)),
+            icon_size=dp(19),
         )
         self.search_button.bind(on_release=lambda *_: self.search())
         row.add_widget(self.search_button)
-        self.add_widget(row)
+        card.add_widget(row)
 
+        self.add_widget(card)
+
+    def _build_status(self):
         self.status = StatusBanner()
         self.add_widget(self.status)
-
-    def _build_destination(self):
-        card = Card(
-            orientation="vertical",
-            size_hint_y=None,
-            height=dp(72),
-            padding=[dp(12), dp(7), dp(12), dp(7)],
-            spacing=dp(3),
-        )
-
-        self.destination_label = Label(
-            text=_destination_markup(),
-            markup=True,
-            color=_TEXT,
-            size_hint_y=None,
-            height=dp(18),
-            font_size="12sp",
-            halign="left",
-            valign="middle",
-            shorten=True,
-            shorten_from="right",
-            max_lines=1,
-        )
-        card.add_widget(_fit_text(self.destination_label))
-
-        row = BoxLayout(size_hint_y=None, height=dp(36), spacing=dp(7))
-        self.destination_button = RoundedButton(
-            text="Scegli cartella",
-            variant="secondary",
-            font_size="12sp",
-            disabled=not _can_pick_directory(),
-        )
-        self.destination_button.bind(
-            on_release=lambda *_: self.choose_destination()
-        )
-        row.add_widget(self.destination_button)
-
-        self.reset_destination_button = RoundedButton(
-            text="Predefinita",
-            variant="ghost",
-            font_size="12sp",
-            size_hint_x=None,
-            width=dp(94),
-            disabled=not _can_pick_directory(),
-        )
-        self.reset_destination_button.bind(
-            on_release=lambda *_: self.reset_destination()
-        )
-        row.add_widget(self.reset_destination_button)
-        card.add_widget(row)
-        self.add_widget(card)
 
     def _build_main(self):
         self._scroll = ScrollView(
             size_hint=(1, 1),
-            bar_width=dp(3),
-            bar_color=(*_ACCENT[:3], 0.55),
+            bar_width=dp(2),
+            bar_color=(1, 1, 1, 0.14),
             bar_inactive_color=(0, 0, 0, 0),
             scroll_type=["bars", "content"],
         )
@@ -800,23 +1600,25 @@ class MobileRoot(BoxLayout):
             orientation="vertical",
             size_hint_y=None,
             spacing=dp(8),
-            padding=[0, dp(2), 0, dp(8)],
+            padding=[0, dp(2), 0, dp(10)],
         )
-        self._content.bind(
-            minimum_height=self._content.setter("height")
-        )
+        self._content.bind(minimum_height=self._content.setter("height"))
 
-        self.results_heading = _section_label("RISULTATI")
+        self.results_heading = SectionHeader("Risultati")
         self._content.add_widget(self.results_heading)
 
         self.results_grid = GridLayout(
-            cols=1, spacing=dp(6), size_hint_y=None
+            cols=1, spacing=dp(7), size_hint_y=None
         )
         self.results_grid.bind(
             minimum_height=self.results_grid.setter("height")
         )
         self.results_grid.add_widget(
-            _placeholder_label("Cerca un titolo per iniziare.")
+            EmptyState(
+                "Cerca un titolo",
+                "Film e serie dai tuoi servizi preferiti.",
+                icon="search",
+            )
         )
         self._content.add_widget(self.results_grid)
 
@@ -824,31 +1626,42 @@ class MobileRoot(BoxLayout):
         self.details_box = BoxLayout(
             orientation="vertical",
             size_hint_y=None,
-            height=dp(68),
-            spacing=dp(6),
+            spacing=dp(8),
         )
-        self.details_box.add_widget(_section_label("STAGIONI"))
-        self.season_spinner = ThemedSpinner(
-            text="Stagioni",
-            disabled=True,
+        self.details_box.bind(
+            minimum_height=self.details_box.setter("height")
+        )
+        self.details_box.add_widget(SectionHeader("Stagioni"))
+
+        season_scroll = ScrollView(
             size_hint_y=None,
-            height=dp(44),
+            height=dp(34),
+            do_scroll_y=False,
+            do_scroll_x=True,
+            bar_width=0,
         )
-        self.season_spinner.bind(text=self._on_season)
-        self.details_box.add_widget(self.season_spinner)
+        self.season_row = BoxLayout(
+            orientation="horizontal",
+            size_hint=(None, None),
+            height=dp(34),
+            spacing=dp(7),
+        )
+        self.season_row.bind(minimum_width=self.season_row.setter("width"))
+        season_scroll.add_widget(self.season_row)
+        self.details_box.add_widget(season_scroll)
 
         self.episodes_box = BoxLayout(
             orientation="vertical",
             size_hint_y=None,
-            spacing=dp(6),
+            spacing=dp(8),
         )
         self.episodes_box.bind(
             minimum_height=self.episodes_box.setter("height")
         )
-        self.episodes_heading = _section_label("EPISODI")
+        self.episodes_heading = SectionHeader("Episodi")
         self.episodes_box.add_widget(self.episodes_heading)
         self.episodes_grid = GridLayout(
-            cols=1, spacing=dp(6), size_hint_y=None
+            cols=1, spacing=dp(7), size_hint_y=None
         )
         self.episodes_grid.bind(
             minimum_height=self.episodes_grid.setter("height")
@@ -862,46 +1675,15 @@ class MobileRoot(BoxLayout):
         card = Card(
             orientation="vertical",
             size_hint_y=None,
-            height=dp(104),
+            height=dp(107),
             padding=[dp(12), dp(10), dp(12), dp(10)],
-            spacing=dp(7),
+            spacing=dp(8),
         )
 
-        row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(8))
-        self.download_button = RoundedButton(
-            text="Scarica",
-            variant="primary",
-            font_size="15sp",
-            bold=True,
-            disabled=True,
-        )
-        self.download_button.bind(
-            on_release=lambda *_: self.start_download()
-        )
-        row.add_widget(self.download_button)
-
-        self.cancel_button = RoundedButton(
-            text="Annulla",
-            variant="ghost",
-            font_size="13sp",
-            size_hint_x=None,
-            width=dp(86),
-            disabled=True,
-        )
-        self.cancel_button.bind(
-            on_release=lambda *_: self.cancel_download()
-        )
-        row.add_widget(self.cancel_button)
-        card.add_widget(row)
-
-        self.progress = ThemedProgressBar(max=100, value=0)
-        card.add_widget(self.progress)
-
+        info_row = BoxLayout(size_hint_y=None, height=dp(16), spacing=dp(8))
         self.progress_label = Label(
             text="Pronto",
-            size_hint_y=None,
-            height=dp(18),
-            font_size="11sp",
+            font_size="10.5sp",
             color=_MUTED,
             halign="left",
             valign="middle",
@@ -909,30 +1691,92 @@ class MobileRoot(BoxLayout):
             shorten_from="right",
             max_lines=1,
         )
-        card.add_widget(_fit_text(self.progress_label))
+        info_row.add_widget(_fit_text(self.progress_label))
+
+        self.progress_percent = Label(
+            text="0%",
+            font_size="12sp",
+            bold=True,
+            color=_ACCENT,
+            halign="right",
+            valign="middle",
+            size_hint_x=None,
+            width=dp(56),
+        )
+        info_row.add_widget(_fit_text(self.progress_percent))
+        card.add_widget(info_row)
+
+        self.progress = ThemedProgressBar(max=100, value=0)
+        card.add_widget(self.progress)
+
+        row = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(8))
+        self.download_button = RoundedButton(
+            text="Scarica",
+            variant="primary",
+            font_size="15sp",
+            bold=True,
+            disabled=True,
+        )
+        self.download_button.bind(on_release=lambda *_: self.start_download())
+        row.add_widget(self.download_button)
+
+        self.cancel_button = IconButton(
+            "close",
+            variant="ghost",
+            icon_color=_GHOST_TEXT,
+            size=(dp(46), dp(46)),
+            icon_size=dp(16),
+            radius=dp(13),
+            disabled=True,
+        )
+        self.cancel_button.bind(on_release=lambda *_: self.cancel_download())
+        row.add_widget(self.cancel_button)
+        card.add_widget(row)
+
         self.add_widget(card)
 
     # ── helpers ───────────────────────────────────────────────────────────
     def _service_id(self) -> str:
-        return self.service_ids.get(
-            self.service_spinner.text, "streamingcommunity"
-        )
+        return self.service
+
+    def _select_service(self, service_id: str) -> None:
+        if self._busy:
+            return
+        self.service = service_id
+        for chip in self._service_buttons:
+            chip.selected = getattr(chip, "service_id", None) == service_id
 
     def _set_status(self, message: object, kind: str = "info"):
         self.status.set_message(_truncate(message, 220), kind)
 
-    def _set_progress(self, message: object, kind: str = "info"):
-        self.progress_label.text = _truncate(message, 120)
-        self.progress_label.color = {
+    def _set_progress(self, message: object, kind: str = "info",
+                      percent: str | None = None):
+        self.progress_label.text = _truncate(message, 90)
+        color = {
             "info": _MUTED,
             "success": _SUCCESS,
             "error": _ERROR,
+            "warning": _WARNING,
         }.get(kind, _MUTED)
+        self.progress_label.color = color
+        if percent is not None:
+            self.progress_percent.text = percent
+            self.progress_percent.color = (
+                _SUCCESS if kind == "success" else
+                _ERROR if kind == "error" else _ACCENT
+            )
 
     def _set_busy(self, busy: bool):
         self._busy = busy
         self.search_button.disabled = busy
-        self.service_spinner.disabled = busy
+        for chip in self._service_buttons:
+            chip.disabled = busy
+        for chip in self._season_chips:
+            chip.disabled = busy
+        for row in self._episode_buttons:
+            row.disabled = busy
+        for row in self._result_buttons:
+            row.disabled = busy
         self.cancel_button.disabled = not (busy and self.download_id)
         self._sync_download_button()
 
@@ -968,11 +1812,11 @@ class MobileRoot(BoxLayout):
     def _clear_details(self):
         self.selection = None
         self.seasons.clear()
-        self.season_spinner.values = []
-        self.season_spinner.text = "Stagioni"
-        self.season_spinner.disabled = True
+        self.season_row.clear_widgets()
+        self._season_chips = []
         self.episodes_grid.clear_widgets()
-        self.episodes_heading.text = "[b]EPISODI[/b]"
+        self.episodes_heading.text = "EPISODI"
+        self.episodes_heading.set_count(None)
         self._episode_buttons = []
         self._detach_series_sections()
         self._sync_download_button()
@@ -982,20 +1826,42 @@ class MobileRoot(BoxLayout):
 
         ``ScrollView.scroll_to`` only guarantees minimal visibility, which for
         a short details box leaves the episodes below the fold.  Aligning the
-        box explicitly shows the season spinner and the first episodes.
+        box explicitly shows the season chips and the first episodes.
         """
         if self.details_box.parent is None:
             return
         travel = self._content.height - self._scroll.height
         if travel <= 0:
             return
-        target = (self.details_box.top - self._scroll.height) / travel
+        details_top = self.details_box.y + self.details_box.height
+        target = (details_top - self._scroll.height) / travel
         target = min(1.0, max(0.0, target))
         Animation(scroll_y=target, d=0.25, t="out_quad").start(self._scroll)
 
+    def _reveal(self, widget: Widget, delay: float = 0.0) -> None:
+        widget.opacity = 0
+        Clock.schedule_once(
+            lambda *_: Animation(opacity=1, d=0.18, t="out_quad").start(widget),
+            delay,
+        )
+
+    def _animate_progress(self, value: float) -> None:
+        Animation.cancel_all(self.progress, "value")
+        Animation(value=value, d=0.35, t="out_quad").start(self.progress)
+
     # ── destination ───────────────────────────────────────────────────────
+    def open_destination(self):
+        if (
+            self._destination_popup is not None
+            and self._destination_popup.parent is not None
+        ):
+            self._destination_popup.dismiss()
+        self._destination_popup = DestinationPopup(self)
+        self._destination_popup.open()
+
     def _refresh_destination(self):
-        self.destination_label.text = _destination_markup()
+        if self._destination_popup is not None:
+            self._destination_popup.path_label.text = _destination_hint()
 
     def choose_destination(self):
         if not _can_pick_directory():
@@ -1102,24 +1968,24 @@ class MobileRoot(BoxLayout):
         self._clear_details()
 
         if not entries:
-            self.results_heading.text = "[b]RISULTATI[/b]"
+            self.results_heading.set_count(None)
             self.results_grid.add_widget(
-                _placeholder_label(
-                    "Nessun risultato. Prova con un altro titolo."
+                EmptyState(
+                    "Nessun risultato",
+                    "Prova con un altro titolo o cambia servizio.",
+                    icon="search",
                 )
             )
             self._set_status("Nessun risultato.")
             self._scroll.scroll_y = 1
             return
 
-        self.results_heading.text = (
-            f"[b]RISULTATI[/b]  "
-            f"[color={_MUTED_HEX}]{len(entries)}[/color]"
-        )
-        for entry in entries:
-            button = SearchResultButton(entry, self._on_entry)
+        self.results_heading.set_count(len(entries))
+        for index, entry in enumerate(entries):
+            button = MediaRow(entry, self._on_entry)
             self._result_buttons.append(button)
             self.results_grid.add_widget(button)
+            self._reveal(button, min(index * 0.025, 0.22))
 
         self._set_status(
             f"{len(entries)} risultati · seleziona un titolo"
@@ -1158,35 +2024,40 @@ class MobileRoot(BoxLayout):
             return
 
         self.seasons.clear()
-        labels = []
+        self.season_row.clear_widgets()
+        self._season_chips = []
         for season in seasons:
             number = season.get("number")
             self.seasons[number] = season.get("episodes") or []
-            labels.append(f"S{number}")
+            chip = ChipButton(text=f"S{number}")
+            chip.season_number = number
+            chip.bind(
+                on_release=lambda btn: self._select_season(
+                    btn.season_number
+                )
+            )
+            self._season_chips.append(chip)
+            self.season_row.add_widget(chip)
 
         self._attach_series_sections()
-        self.season_spinner.values = labels
-        self.season_spinner.disabled = False
-        self.season_spinner.text = labels[0]
-        self._render_episodes(seasons[0].get("number"))
+        self._select_season(seasons[0].get("number"))
         self._set_status(
             f"{len(seasons)} stagioni · scegli un episodio"
         )
         Clock.schedule_once(lambda *_: self._scroll_to_details(), 0.15)
 
-    def _on_season(self, _spinner, text: str):
-        if self._busy or not text.startswith("S"):
+    def _select_season(self, number, *, announce: bool = True):
+        if self._busy:
             return
-        try:
-            number = int(text[1:])
-        except ValueError:
-            return
+        for chip in self._season_chips:
+            chip.selected = getattr(chip, "season_number", None) == number
         self._render_episodes(number)
-        episodes = self.seasons.get(number, [])
-        self._set_status(
-            f"Stagione S{number} · {len(episodes)} episodi"
-        )
-        Clock.schedule_once(lambda *_: self._scroll_to_details(), 0.1)
+        if announce:
+            episodes = self.seasons.get(number, [])
+            self._set_status(
+                f"Stagione S{number} · {len(episodes)} episodi"
+            )
+            Clock.schedule_once(lambda *_: self._scroll_to_details(), 0.1)
 
     def _render_episodes(self, season_number):
         self.episodes_grid.clear_widgets()
@@ -1195,20 +2066,23 @@ class MobileRoot(BoxLayout):
         self._sync_download_button()
 
         episodes = self.seasons.get(season_number, [])
-        self.episodes_heading.text = (
-            f"[b]EPISODI[/b]  "
-            f"[color={_MUTED_HEX}]S{season_number}[/color]"
-        )
-        for episode in episodes:
-            button = EpisodeButton(
+        self.episodes_heading.text = f"EPISODI  ·  S{season_number}"
+        self.episodes_heading.set_count(len(episodes))
+        for index, episode in enumerate(episodes):
+            button = EpisodeRow(
                 season_number, episode, self._on_episode
             )
             self._episode_buttons.append(button)
             self.episodes_grid.add_widget(button)
+            self._reveal(button, min(index * 0.018, 0.18))
 
         if not episodes:
             self.episodes_grid.add_widget(
-                _placeholder_label("Nessun episodio per questa stagione.")
+                EmptyState(
+                    "Nessun episodio",
+                    "Questa stagione non contiene episodi.",
+                    icon="tv",
+                )
             )
             self._set_status("Nessun episodio per questa stagione.")
 
@@ -1239,8 +2113,10 @@ class MobileRoot(BoxLayout):
         service = self._service_id()
         entry = self.entry
         download_id = self.download_id
+        Animation.cancel_all(self.progress, "value")
         self.progress.value = 0
-        self._set_progress("Avvio download…")
+        self.progress.set_state("accent")
+        self._set_progress("Avvio download…", percent="0%")
         self._set_status("Download in corso…")
         self._set_busy(True)
         self._wakelock.acquire()
@@ -1281,26 +2157,30 @@ class MobileRoot(BoxLayout):
         self._set_busy(False)
 
         if result.get("success"):
-            self.progress.value = 100
+            self._animate_progress(100)
+            self.progress.set_state("success")
             path = result.get("path")
             if (
                 os.environ.get("ANDROID_ARGUMENT")
                 and not result.get("exported")
             ):
-                self._set_progress("Completato (memoria privata)")
+                self._set_progress("Completato (memoria privata)",
+                                   percent="100%")
                 self._set_status(
                     "File salvato nella memoria privata: esportazione in "
                     f"{_destination_hint()} non riuscita",
                     "error",
                 )
             else:
-                self._set_progress("Completato", "success")
+                self._set_progress("Completato", "success", percent="100%")
                 self._set_status(f"Salvato in {path}", "success")
         elif (result.get("error") or "") == "cancelled":
-            self._set_progress("Download annullato")
+            self.progress.set_state("error")
+            self._set_progress("Download annullato", "warning")
             self._set_status("Download annullato.")
         else:
             error = result.get("error") or "errore"
+            self.progress.set_state("error")
             self._set_progress("Download fallito", "error")
             self._set_status(f"Download fallito: {error}", "error")
 
@@ -1326,18 +2206,20 @@ class MobileRoot(BoxLayout):
             value = float(state.get("progress") or 0)
         except (TypeError, ValueError):
             value = 0.0
-        self.progress.value = value
+        self._animate_progress(value)
 
         raw_status = str(state.get("status") or "")
         status = _DOWNLOAD_STATUS_LABELS.get(raw_status, raw_status)
         percentage = f"{value:.1f}%".replace(".", ",")
         parts = [
             status,
-            percentage,
             str(state.get("speed") or ""),
             str(state.get("size") or ""),
         ]
-        self._set_progress(" · ".join(part for part in parts if part))
+        self._set_progress(
+            " · ".join(part for part in parts if part),
+            percent=percentage,
+        )
 
 
 class StreamingCommunityMobileApp(App):
