@@ -593,11 +593,33 @@ class YTDLP_Downloader:
         # be fetched concurrently.  Streams that need AES-128 decryption (and
         # therefore the bundled ffmpeg) fall back in :meth:`start`.
         self._prefer_native_hls = True
+        # Set by the progress hook once the native downloader has actually
+        # received data.  A failure after that point is a network problem,
+        # not an unsupported stream, so it must not trigger the ffmpeg
+        # fallback (which would throw the download away and start over).
+        self._native_progressed = False
+        self._native_retries = 0
 
     def _cancel_requested(self) -> bool:
         return bool(
             self.download_id and download_tracker.is_stopped(self.download_id)
         )
+
+    def _retry_sleep(self, n: int = 0) -> float:
+        """Back off between yt-dlp retries without blocking cancellation.
+
+        yt-dlp calls this as ``sleep_func(n=<retry index>)`` and sleeps for the
+        returned number of seconds.  Waiting here in short slices lets the
+        cancel button interrupt the wait, so 0 is returned to stop yt-dlp
+        from sleeping a second time.  Without any backoff, the retries are
+        used up within seconds when Android blocks the network in background.
+        """
+        end = time.monotonic() + min(2.0 * (int(n) + 1), 15.0)
+        while time.monotonic() < end:
+            if self._cancel_requested():
+                raise DownloadCancelled("cancelled by user")
+            time.sleep(0.25)
+        return 0.0
 
     def _discard_partial_output(self) -> None:
         """Delete a failed download and its yt-dlp intermediates.
@@ -716,6 +738,18 @@ class YTDLP_Downloader:
                     _dump_ffmpeg_stderr()
                     self._discard_partial_output()
                     if self.is_hls and self._prefer_native_hls:
+                        if self._native_progressed and self._native_retries < 2:
+                            # The native downloader was receiving data, so
+                            # this is a network problem and not an
+                            # unsupported stream: retry it instead of
+                            # switching to ffmpeg.
+                            self._native_retries += 1
+                            self._native_progressed = False
+                            console.print(
+                                f"[yellow]Download interrupted ({reason}). "
+                                "Retrying..."
+                            )
+                            continue
                         # Native HLS cannot handle streams that need ffmpeg
                         # (for example AES-128 playlists without a bundled
                         # crypto backend).  Keep the download going with the
@@ -1132,6 +1166,11 @@ class YTDLP_Downloader:
             if is_android
             else max(1, _cfg_int("REQUESTS", "timeout", 30)),
             "nopart": is_android,
+            # By default yt-dlp skips a fragment it cannot fetch after all the
+            # retries and carries on, which yields a shorter video that is
+            # reported as a successful download.  Make a missing fragment a
+            # real error so it goes through the retry/failure handling.
+            "skip_unavailable_fragments": False,
         }
 
         if headers:
@@ -1144,6 +1183,13 @@ class YTDLP_Downloader:
                 # Fetch fragments concurrently instead of delegating the
                 # whole playlist to ffmpeg (single connection).
                 options["hls_prefer_native"] = True
+            # Back off between retries.  Without a delay all retries are used
+            # up within seconds when Android blocks the network while the app
+            # is in the background, and the whole download is then restarted.
+            options["retry_sleep_functions"] = {
+                "http": self._retry_sleep,
+                "fragment": self._retry_sleep,
+            }
             # ffmpeg >= 7.1 enables ``extension_picky`` by default and rejects
             # HLS segments whose URL does not look like a media file.  The
             # vixsrc CDN serves MPEG-TS behind ``.../0000-0500.html`` URLs, so
@@ -1202,6 +1248,10 @@ class YTDLP_Downloader:
 
         if status == "downloading":
             downloaded = data.get("downloaded_bytes") or 0
+            if downloaded > 0:
+                # The native downloader is receiving data (ffmpeg downloads
+                # never call this hook while running).
+                self._native_progressed = True
             total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
             speed = data.get("speed") or 0.0
             eta = data.get("eta")

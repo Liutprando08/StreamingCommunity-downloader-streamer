@@ -40,6 +40,7 @@ from kivy.uix.textinput import TextInput
 from kivy.uix.widget import Widget
 from kivy.utils import escape_markup
 
+from foreground import DownloadNotification
 from wakelock import WakeLock
 
 # AES-128 HLS is delegated to the bundled ffmpeg, which is linked against
@@ -245,6 +246,20 @@ def _request_storage_permission() -> None:
         from android.permissions import Permission, request_permissions
 
         request_permissions([Permission.WRITE_EXTERNAL_STORAGE])
+    except Exception:
+        pass
+
+
+def _request_notification_permission() -> None:
+    """Ask for POST_NOTIFICATIONS (Android 13+) so the download notification shows."""
+    try:
+        from jnius import autoclass
+
+        if int(autoclass("android.os.Build$VERSION").SDK_INT) < 33:
+            return
+        from android.permissions import request_permissions
+
+        request_permissions(["android.permission.POST_NOTIFICATIONS"])
     except Exception:
         pass
 
@@ -1493,6 +1508,7 @@ class MobileRoot(BoxLayout):
         self.download_id: str | None = None
         self._busy = False
         self._wakelock = WakeLock()
+        self._notification = DownloadNotification()
         self._result_buttons: list[MediaRow] = []
         self._episode_buttons: list[EpisodeRow] = []
         self._service_buttons: list[ChipButton] = []
@@ -2204,6 +2220,10 @@ class MobileRoot(BoxLayout):
         self._set_status("Download in corso…")
         self._set_busy(True)
         self._wakelock.acquire()
+        self._notification.start(
+            _clean_text(entry.get("name")) or "Download",
+            lambda: api.download_state(download_id),
+        )
 
         def worker():
             try:
@@ -2231,6 +2251,7 @@ class MobileRoot(BoxLayout):
                 # ``_download_finished`` waits for the Clock to resume, and
                 # holding the partial wake lock until then would waste battery.
                 self._wakelock.release()
+                self._notification.stop()
 
             Clock.schedule_once(
                 lambda *_: self._download_finished(result), 0
@@ -2240,6 +2261,7 @@ class MobileRoot(BoxLayout):
 
     def _download_finished(self, result: dict):
         self._wakelock.release()
+        self._notification.stop()
         # Stop polling immediately: the tracker has the final state already
         # and would otherwise overwrite the message below every 0.5s.
         self.download_id = None
@@ -2274,6 +2296,17 @@ class MobileRoot(BoxLayout):
             self._set_status(f"Download fallito: {error}", "error")
 
         self._sync_download_button()
+
+    def download_active(self) -> bool:
+        return bool(self._busy and self.download_id)
+
+    def dismiss_popup(self) -> bool:
+        """Close the destination popup if it is open; True if one was closed."""
+        popup = self._destination_popup
+        if popup is not None and popup.parent is not None:
+            popup.dismiss()
+            return True
+        return False
 
     def cancel_download(self):
         if not self.download_id:
@@ -2319,8 +2352,39 @@ class StreamingCommunityMobileApp(App):
         Window.softinput_mode = "below_target"
         _style_android_system_bars()
         _request_storage_permission()
+        _request_notification_permission()
         self.root_widget = MobileRoot()
+        Window.bind(on_keyboard=self._on_keyboard)
         return self.root_widget
+
+    def _on_keyboard(self, _window, key, *_args):
+        # 27 is Android back (button or gesture) and Esc on desktop.  By
+        # default Kivy answers it with finish(), which kills the process and
+        # the download thread with it (on_pause is never involved).
+        if key != 27:
+            return False
+        root = getattr(self, "root_widget", None)
+        if root is None:
+            return False
+        if root.dismiss_popup():
+            return True
+        if root.download_active() and self._move_task_to_back():
+            # Behave like Home: the app goes to the background, the download
+            # keeps running under the wake lock.
+            return True
+        return False
+
+    @staticmethod
+    def _move_task_to_back() -> bool:
+        if not os.environ.get("ANDROID_ARGUMENT"):
+            return False
+        try:
+            from jnius import autoclass  # type: ignore[import-not-found]
+
+            activity = autoclass("org.kivy.android.PythonActivity").mActivity
+            return bool(activity.moveTaskToBack(True))
+        except Exception:
+            return False
 
     def on_pause(self):
         # Keep the Python process alive when the screen turns off or the app
@@ -2338,6 +2402,7 @@ class StreamingCommunityMobileApp(App):
         root = getattr(self, "root_widget", None)
         if root is not None:
             root._wakelock.release()
+            root._notification.stop()
 
 
 def main():
