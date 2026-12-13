@@ -566,7 +566,21 @@ class YTDLP_Downloader:
         self.download_id = download_id or context_tracker.download_id
         self.site_name = site_name or context_tracker.site_name
 
-        self.file_already_exists = os.path.exists(self.output_path)
+        self._is_android = bool(os.environ.get("ANDROID_ARGUMENT"))
+        # Android cannot resume these expiring playlists and downloads with
+        # ``nopart`` straight into the final name, so a file left behind by a
+        # killed process can be a truncated video.  A small marker written
+        # only after a successful run tells the two cases apart.
+        self._completion_marker = (
+            f"{os.path.splitext(self.output_path)[0]}.complete"
+        )
+        if self._is_android:
+            self.file_already_exists = (
+                os.path.exists(self.output_path)
+                and os.path.exists(self._completion_marker)
+            )
+        else:
+            self.file_already_exists = os.path.exists(self.output_path)
         self.error: str | None = None
         # Populated by ``extract_info`` so subtitles can be resolved after the
         # video/audio merge. ``_active_ydl`` lets the format selector reuse
@@ -575,14 +589,81 @@ class YTDLP_Downloader:
         self._active_ydl: Any = None
         self._expected_duration: float | None = None
         self._ffmpeg_monitor: _FFmpegProgressMonitor | None = None
+        # Android defaults to yt-dlp's native HLS downloader so fragments can
+        # be fetched concurrently.  Streams that need AES-128 decryption (and
+        # therefore the bundled ffmpeg) fall back in :meth:`start`.
+        self._prefer_native_hls = True
 
     def _cancel_requested(self) -> bool:
         return bool(
             self.download_id and download_tracker.is_stopped(self.download_id)
         )
 
+    def _discard_partial_output(self) -> None:
+        """Delete a failed download and its yt-dlp intermediates.
+
+        On Android yt-dlp writes fragments straight to the final name
+        (``nopart``) and the finish marker is written last, so anything with
+        this stem is either a partial video or stale metadata that would make
+        the next attempt stop at "File already exists".
+        """
+        directory = os.path.dirname(self.output_path) or "."
+        stem = os.path.basename(os.path.splitext(self.output_path)[0])
+        candidates = {
+            self.output_path,
+            self.output_path + ".part",
+            self.output_path + ".ytdl",
+        }
+        if stem:
+            try:
+                names = os.listdir(directory)
+            except OSError:
+                names = []
+            for name in names:
+                if name == stem or name.startswith(f"{stem}."):
+                    candidates.add(os.path.join(directory, name))
+
+        for path in candidates:
+            try:
+                if os.path.isfile(path):
+                    os.remove(path)
+            except OSError:
+                pass
+
+    def _clean_failed_download(self) -> None:
+        """Remove leftovers on Android, where downloads cannot be resumed."""
+        if os.environ.get("ANDROID_ARGUMENT"):
+            self._discard_partial_output()
+
+    def _remove_stale_output(self) -> None:
+        """Drop a partial file from a process that died before finishing.
+
+        Only the final name and yt-dlp's own state files are removed here;
+        intermediates are overwritten by the new attempt anyway.  Kept
+        separate from :meth:`_discard_partial_output` so a finished file with
+        the same name but a different container is not touched.
+        """
+        if not self._is_android:
+            return
+        for suffix in ("", ".part", ".ytdl"):
+            try:
+                os.remove(self.output_path + suffix)
+            except OSError:
+                pass
+
+    def _mark_complete(self, path: str) -> None:
+        """Record that *path* is a finished download (Android only)."""
+        if not self._is_android:
+            return
+        try:
+            with open(self._completion_marker, "w", encoding="utf-8") as marker:
+                marker.write(os.path.abspath(path))
+        except OSError:
+            logger.warning("Could not write completion marker", exc_info=True)
+
     def _cancelled(self) -> tuple[str | None, bool]:
         console.print("[yellow]Download cancelled.")
+        self._clean_failed_download()
         self._complete(False, "cancelled")
         return None, True
 
@@ -597,6 +678,7 @@ class YTDLP_Downloader:
             return self.output_path, False
 
         os.makedirs(os.path.dirname(self.output_path) or ".", exist_ok=True)
+        self._remove_stale_output()
 
         if self.download_id:
             download_tracker.update_status(self.download_id, "downloading")
@@ -618,6 +700,7 @@ class YTDLP_Downloader:
 
             except KeyboardInterrupt:
                 console.print("[yellow]Download interrupted.")
+                self._clean_failed_download()
                 self._complete(False, "cancelled")
                 return None, True
 
@@ -631,6 +714,18 @@ class YTDLP_Downloader:
                 reason = str(exc) or exc.__class__.__name__
                 if os.environ.get("ANDROID_ARGUMENT"):
                     _dump_ffmpeg_stderr()
+                    self._discard_partial_output()
+                    if self.is_hls and self._prefer_native_hls:
+                        # Native HLS cannot handle streams that need ffmpeg
+                        # (for example AES-128 playlists without a bundled
+                        # crypto backend).  Keep the download going with the
+                        # proven ffmpeg path.
+                        self._prefer_native_hls = False
+                        console.print(
+                            f"[yellow]Native HLS download failed ({reason}). "
+                            "Retrying with ffmpeg..."
+                        )
+                        continue
                 if self.playlist_resolver is not None and attempts <= REFRESH_RETRIES:
                     fresh = self._resolve_fresh_playlist()
                     if fresh and fresh != self.url:
@@ -644,6 +739,7 @@ class YTDLP_Downloader:
 
                 self.error = reason
                 console.print(f"[red]Download failed: {reason}")
+                self._clean_failed_download()
                 self._complete(False, reason)
                 return None, False
 
@@ -654,6 +750,7 @@ class YTDLP_Downloader:
                 self.error = str(exc)
                 logger.exception("yt-dlp download failed")
                 console.print(f"[red]Download failed: {exc}")
+                self._clean_failed_download()
                 self._complete(False, str(exc))
                 return None, False
 
@@ -661,10 +758,12 @@ class YTDLP_Downloader:
         if not final_path:
             reason = "Downloaded file not found"
             console.print(f"[red]{reason}")
+            self._clean_failed_download()
             self._complete(False, reason)
             return None, False
 
         self._apply_subtitles(final_path)
+        self._mark_complete(final_path)
         self._print_summary(final_path)
         self._complete(True, None, final_path)
         return final_path, False
@@ -1019,9 +1118,14 @@ class YTDLP_Downloader:
             "noprogress": True,
             "retries": max(1, _cfg_int("DOWNLOAD", "retry_count", 30)),
             "fragment_retries": max(1, _cfg_int("DOWNLOAD", "retry_count", 30)),
-            "concurrent_fragment_downloads": 2
-            if is_android
-            else max(1, _cfg_int("DOWNLOAD", "thread_count", 8)),
+            # More parallel fragments noticeably speed up HLS downloads, even
+            # on phones.  Follow ``thread_count`` (default 8) instead of the
+            # old hard-coded 2, capping the total to keep memory pressure
+            # reasonable when many segments are in flight.
+            "concurrent_fragment_downloads": min(
+                16,
+                max(1, _cfg_int("DOWNLOAD", "thread_count", 8)),
+            ),
             "http_headers": headers,
             "progress_hooks": [lambda data: self._progress_hook(bar_mgr, data)],
             "socket_timeout": 10
@@ -1036,6 +1140,10 @@ class YTDLP_Downloader:
                 options["user_agent"] = user_agent
 
         if is_android and self.is_hls:
+            if self._prefer_native_hls:
+                # Fetch fragments concurrently instead of delegating the
+                # whole playlist to ffmpeg (single connection).
+                options["hls_prefer_native"] = True
             # ffmpeg >= 7.1 enables ``extension_picky`` by default and rejects
             # HLS segments whose URL does not look like a media file.  The
             # vixsrc CDN serves MPEG-TS behind ``.../0000-0500.html`` URLs, so
@@ -1165,7 +1273,12 @@ class YTDLP_Downloader:
         for name in names:
             if not (name == stem or name.startswith(f"{stem}.")):
                 continue
-            if os.path.splitext(name)[1].lower() in (".part", ".ytdl", ".temp"):
+            if os.path.splitext(name)[1].lower() in (
+                ".part",
+                ".ytdl",
+                ".temp",
+                ".complete",
+            ):
                 continue
             candidates.append(os.path.join(directory, name))
 

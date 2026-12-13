@@ -41,18 +41,145 @@ class FFmpegStderrDumpTest(unittest.TestCase):
         )
 
 
+class FailedDownloadCleanupTest(unittest.TestCase):
+    def _downloader(self, directory):
+        return YTDLP_Downloader(
+            "https://example.com/master.m3u8",
+            output_path=os.path.join(directory, "Movie.mkv"),
+        )
+
+    def test_android_failure_removes_partial_and_intermediate_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            downloader = self._downloader(tmp)
+            leftovers = [
+                "Movie.mkv",
+                "Movie.mkv.part",
+                "Movie.mkv.ytdl",
+                "Movie.f137.mp4",
+                "Movie.f140.m4a",
+                "Movie.it.srt",
+            ]
+            for name in leftovers:
+                with open(os.path.join(tmp, name), "wb"):
+                    pass
+            with open(os.path.join(tmp, "Movie - Trailer.mkv"), "wb"):
+                pass
+            with open(os.path.join(tmp, "Other.mkv"), "wb"):
+                pass
+
+            with mock.patch.dict(
+                os.environ, {"ANDROID_ARGUMENT": "1"}, clear=False
+            ):
+                downloader._clean_failed_download()
+
+            self.assertEqual(
+                set(os.listdir(tmp)),
+                {"Movie - Trailer.mkv", "Other.mkv"},
+            )
+
+    def test_desktop_failure_keeps_files_for_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            downloader = self._downloader(tmp)
+            part = os.path.join(tmp, "Movie.mkv.part")
+            with open(part, "wb"):
+                pass
+
+            environment = dict(os.environ)
+            environment.pop("ANDROID_ARGUMENT", None)
+            with mock.patch.dict(os.environ, environment, clear=True):
+                downloader._clean_failed_download()
+
+            self.assertTrue(os.path.exists(part))
+
+
+class CompletedMarkerTest(unittest.TestCase):
+    """Android writes files in place; a marker tells complete from partial."""
+
+    def _downloader(self, directory: str, android: bool = True):
+        environment = dict(os.environ)
+        environment.pop("ANDROID_ARGUMENT", None)
+        if android:
+            environment["ANDROID_ARGUMENT"] = "1"
+        with mock.patch.dict(os.environ, environment, clear=True):
+            return YTDLP_Downloader(
+                "https://example.com/master.m3u8",
+                output_path=os.path.join(directory, "Movie.mkv"),
+            )
+
+    def test_android_does_not_trust_a_file_without_the_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "Movie.mkv"), "wb"):
+                pass
+            self.assertFalse(self._downloader(tmp).file_already_exists)
+
+            downloader = self._downloader(tmp)
+            downloader._mark_complete(downloader.output_path)
+            self.assertTrue(self._downloader(tmp).file_already_exists)
+
+    def test_desktop_still_skips_existing_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "Movie.mkv"), "wb"):
+                pass
+            self.assertTrue(
+                self._downloader(tmp, android=False).file_already_exists
+            )
+
+    def test_stale_partial_is_removed_before_a_new_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            downloader = self._downloader(tmp)
+            for name in ("Movie.mkv", "Movie.mkv.part", "Movie.mkv.ytdl"):
+                with open(os.path.join(tmp, name), "wb"):
+                    pass
+            other = os.path.join(tmp, "Other.mkv")
+            with open(other, "wb"):
+                pass
+
+            downloader._remove_stale_output()
+
+            self.assertEqual(set(os.listdir(tmp)), {"Other.mkv"})
+            self.assertTrue(os.path.exists(other))
+
+    def test_marker_alone_is_not_reported_as_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            downloader = self._downloader(tmp)
+            downloader._mark_complete(downloader.output_path)
+
+            self.assertIsNone(downloader._find_output())
+
+    def test_failed_cleanup_removes_the_marker_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            downloader = self._downloader(tmp)
+            with open(downloader.output_path, "wb"):
+                pass
+            downloader._mark_complete(downloader.output_path)
+
+            with mock.patch.dict(
+                os.environ, {"ANDROID_ARGUMENT": "1"}, clear=False
+            ):
+                downloader._clean_failed_download()
+
+            self.assertEqual(os.listdir(tmp), [])
+
+
 class FFmpegLogLevelTest(unittest.TestCase):
-    def _options(self, android: bool, is_hls: bool = True) -> dict:
+    def _options(
+        self,
+        android: bool,
+        is_hls: bool = True,
+        thread_count: int = 1,
+        prefer_native: bool = True,
+    ) -> dict:
         downloader = YTDLP_Downloader(
             "https://example.com/master.m3u8",
             output_path="/tmp/example.mkv",
             is_hls=is_hls,
         )
+        downloader._prefer_native_hls = prefer_native
         environment = {"ANDROID_ARGUMENT": "1"} if android else {}
         with mock.patch.dict(os.environ, environment, clear=False), mock.patch.object(
             ytdlp_module, "_cfg", return_value=""
         ), mock.patch.object(
-            ytdlp_module, "_cfg_int", return_value=1
+            ytdlp_module, "_cfg_int", return_value=thread_count
         ), mock.patch.object(
             ytdlp_module, "_cfg_bool", return_value=False
         ), mock.patch.object(
@@ -61,6 +188,36 @@ class FFmpegLogLevelTest(unittest.TestCase):
             if not android:
                 os.environ.pop("ANDROID_ARGUMENT", None)
             return downloader._build_options(mock.Mock())
+
+    def test_android_prefers_native_hls(self):
+        options = self._options(android=True)
+        self.assertTrue(options["hls_prefer_native"])
+
+    def test_native_hls_is_dropped_after_fallback(self):
+        options = self._options(android=True, prefer_native=False)
+        self.assertNotIn("hls_prefer_native", options)
+
+    def test_progressive_input_does_not_force_native_hls(self):
+        options = self._options(android=True, is_hls=False)
+        self.assertNotIn("hls_prefer_native", options)
+
+    def test_android_fragment_workers_follow_thread_count(self):
+        options = self._options(android=True, thread_count=8)
+        self.assertEqual(options["concurrent_fragment_downloads"], 8)
+
+    def test_android_fragment_workers_have_a_floor_and_cap(self):
+        self.assertEqual(
+            self._options(android=True, thread_count=1)[
+                "concurrent_fragment_downloads"
+            ],
+            1,
+        )
+        self.assertEqual(
+            self._options(android=True, thread_count=64)[
+                "concurrent_fragment_downloads"
+            ],
+            16,
+        )
 
     def test_android_leaves_ffmpeg_logging_enabled(self):
         # ``quiet`` becomes ``-loglevel quiet`` for ffmpeg, which would hide the

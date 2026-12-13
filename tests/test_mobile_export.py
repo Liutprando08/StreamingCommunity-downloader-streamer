@@ -133,6 +133,19 @@ class PublishTest(ExportTestCase):
         self.assertTrue(os.path.isfile(target))
         self.assertFalse(os.path.exists(self.local))
 
+    def test_finish_marker_is_removed_with_the_private_copy(self):
+        marker = os.path.join(self.folder, "Matrix.complete")
+        with open(marker, "w", encoding="utf-8") as handle:
+            handle.write(self.local)
+
+        self._go_android(sdk=24)
+        public = os.path.join(self.home, "sdcard")
+        with mock.patch.object(export, "_legacy_root", return_value=public):
+            export.publish_download(self.local)
+
+        self.assertFalse(os.path.exists(marker))
+        self.assertFalse(os.path.exists(self.folder))
+
     def test_move_false_keeps_the_private_copy(self):
         self._go_android(sdk=24)
         public = os.path.join(self.home, "sdcard")

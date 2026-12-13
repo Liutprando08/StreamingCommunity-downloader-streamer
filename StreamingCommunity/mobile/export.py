@@ -317,8 +317,15 @@ def _tree_display_path(rel_dir: str, name: str) -> str:
     return posixpath.join(label, *parts, name) if parts else posixpath.join(label, name)
 
 
+def _completion_marker(local_path: str) -> str:
+    """Return the finish marker written by the yt-dlp engine (Android)."""
+    return f"{os.path.splitext(local_path)[0]}.complete"
+
+
 def _remove_local(local_path: str, sidecars: list[str] | None = None) -> None:
-    candidates = [local_path, *(sidecars or [])]
+    # The marker is removed too so the private download folder can be pruned;
+    # otherwise it stays behind and the folder is never empty.
+    candidates = [local_path, _completion_marker(local_path), *(sidecars or [])]
     for candidate in candidates:
         try:
             os.remove(candidate)

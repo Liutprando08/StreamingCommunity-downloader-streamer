@@ -25,9 +25,10 @@ version = 0.1.0
 requirements = python3==3.11.9,hostpython3==3.11.9,kivy==2.3.0,httpx2,httpcore2,anyio,h11,truststore,typing-extensions,bs4,beautifulsoup4,soupsieve,rich,markdown-it-py,mdurl,pygments,unidecode,pathvalidate,ua-generator,jsbeautifier,editorconfig,ttconv,yt-dlp==2026.11.23,requests,certifi,urllib3,idna,charset-normalizer,pyjnius
 # No pycryptodome: its ctypes backend calls ctypes.pythonapi at import time,
 # which fails on python-for-android (libpython is not in the global symbol
-# scope) and crashes the yt_dlp import.  AES-128 HLS is instead downloaded and
-# decrypted by the bundled ffmpeg, which is linked against OpenSSL (https/tls
-# protocols enabled), and the result is muxed locally.
+# scope) and crashes the yt_dlp import.  Unencrypted HLS is fetched by
+# yt-dlp's native downloader (concurrent fragments); AES-128 HLS falls back to
+# the bundled ffmpeg, which is linked against OpenSSL (https/tls protocols
+# enabled), and the result is muxed locally.
 # ── Android ───────────────────────────────────────────────────────────────
 
 # arm64 ffmpeg/ffprobe are packaged as lib*.so and extracted from the APK.

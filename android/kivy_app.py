@@ -1121,14 +1121,20 @@ class PosterTile(Widget):
         side = min(self.width, self.height)
         glow_size = side * 0.66
         self._glow.pos = (
-            self.x + self.width - glow_size - side * 0.12,
-            self.y + self.height - glow_size - side * 0.12,
+            self.x + (self.width - glow_size) / 2.0,
+            self.y + (self.height - glow_size) / 2.0,
         )
         self._glow.size = (glow_size, glow_size)
 
         self._initial.size = (self.width, self.height)
         self._initial.pos = self.pos
-        self._initial.text_size = (self.width, None)
+        self._initial.text_size = (self.width, self.height)
+
+    def set_name(self, name: str) -> None:
+        base, highlight = _poster_colors(name)
+        self._base_color.rgba = base
+        self._glow_color.rgba = (*highlight[:3], 0.38)
+        self._initial.text = _poster_initials(name)
 
 
 class MediaRow(SelectableRow):
@@ -1201,6 +1207,80 @@ class MediaRow(SelectableRow):
         self._meta.text_size = (text_width, None)
 
 
+class SeriesSummary(Card):
+    """Compact header naming the series shown below the result list."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("orientation", "horizontal")
+        kwargs.setdefault("size_hint_y", None)
+        kwargs.setdefault("height", dp(68))
+        kwargs.setdefault("padding", [dp(10), dp(9), dp(12), dp(9)])
+        kwargs.setdefault("spacing", dp(11))
+        super().__init__(bg=_SURFACE_HI, border=_BORDER, radius=dp(15),
+                         **kwargs)
+
+        self._poster = PosterTile("?")
+        self._poster.size_hint = (None, None)
+        self._poster.size = (dp(50), dp(50))
+        self._poster.pos_hint = {"center_y": 0.5}
+        self.add_widget(self._poster)
+
+        titles = BoxLayout(
+            orientation="vertical",
+            size_hint_y=None,
+            height=dp(40),
+            spacing=dp(1),
+            pos_hint={"center_y": 0.5},
+        )
+        self._title = Label(
+            text="",
+            bold=True,
+            color=_TEXT,
+            font_size="14sp",
+            halign="left",
+            valign="middle",
+            shorten=True,
+            shorten_from="right",
+            max_lines=1,
+            size_hint_y=None,
+            height=dp(22),
+        )
+        titles.add_widget(_fit_text(self._title))
+
+        self._meta = Label(
+            text="",
+            markup=True,
+            color=_MUTED,
+            font_size="10.5sp",
+            halign="left",
+            valign="middle",
+            shorten=True,
+            shorten_from="right",
+            max_lines=1,
+            size_hint_y=None,
+            height=dp(16),
+        )
+        titles.add_widget(_fit_text(self._meta))
+        self.add_widget(titles)
+
+    def set_entry(self, entry: dict, season_count: int = 0) -> None:
+        name = _clean_text(entry.get("name")) or "Senza titolo"
+        year = _clean_text(entry.get("year"))
+        parts = []
+        if year:
+            parts.append(f"[color={_MUTED_HEX}]{escape_markup(year)}[/color]")
+        parts.append(f"[color={_ACCENT_HEX}]Serie[/color]")
+        if season_count:
+            label = "stagione" if season_count == 1 else "stagioni"
+            parts.append(
+                f"[color={_MUTED_HEX}]{season_count} {label}[/color]"
+            )
+
+        self._title.text = name
+        self._meta.text = "   ".join(parts)
+        self._poster.set_name(name)
+
+
 class NumberBadge(Widget):
     """Small rounded index tile used by episode rows."""
 
@@ -1232,7 +1312,7 @@ class NumberBadge(Widget):
         self._bg.size = self.size
         self._label.pos = self.pos
         self._label.size = self.size
-        self._label.text_size = (self.width, None)
+        self._label.text_size = (self.width, self.height)
 
 
 class EpisodeRow(SelectableRow):
@@ -1631,6 +1711,8 @@ class MobileRoot(BoxLayout):
         self.details_box.bind(
             minimum_height=self.details_box.setter("height")
         )
+        self.details_summary = SeriesSummary()
+        self.details_box.add_widget(self.details_summary)
         self.details_box.add_widget(SectionHeader("Stagioni"))
 
         season_scroll = ScrollView(
@@ -2023,6 +2105,8 @@ class MobileRoot(BoxLayout):
             self._set_status("Nessuna stagione trovata.", "error")
             return
 
+        self.details_summary.set_entry(self.entry or {}, len(seasons))
+
         self.seasons.clear()
         self.season_row.clear_widgets()
         self._season_chips = []
@@ -2142,6 +2226,11 @@ class MobileRoot(BoxLayout):
                     0,
                 )
                 return
+            finally:
+                # Release from the worker thread: if the screen turned off,
+                # ``_download_finished`` waits for the Clock to resume, and
+                # holding the partial wake lock until then would waste battery.
+                self._wakelock.release()
 
             Clock.schedule_once(
                 lambda *_: self._download_finished(result), 0
@@ -2232,6 +2321,18 @@ class StreamingCommunityMobileApp(App):
         _request_storage_permission()
         self.root_widget = MobileRoot()
         return self.root_widget
+
+    def on_pause(self):
+        # Keep the Python process alive when the screen turns off or the app
+        # goes to the background.  Without this, Kivy's Android window calls
+        # ``finishAndRemoveTask()`` and the download thread is killed.  The
+        # partial wake lock (held only while downloading) keeps the CPU awake.
+        return True
+
+    def on_resume(self):
+        root = getattr(self, "root_widget", None)
+        if root is not None:
+            root._poll_download(0)
 
     def on_stop(self):
         root = getattr(self, "root_widget", None)
