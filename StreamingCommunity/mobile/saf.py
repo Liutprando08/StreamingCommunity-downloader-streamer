@@ -206,6 +206,8 @@ def _write_file(
     name: str,
     mime: str,
     local_path: str,
+    progress=None,
+    should_cancel=None,
 ):
     """Copy *local_path* into a document, replacing an existing file."""
     from jnius import autoclass
@@ -213,8 +215,7 @@ def _write_file(
     DocumentsContract = autoclass("android.provider.DocumentsContract")
 
     uri = _find_child(resolver, tree_uri, parent_id, name, directory=False)
-    created = uri is None
-    if created:
+    if uri is None:
         uri = DocumentsContract.createDocument(resolver, parent_uri, mime, name)
     if uri is None:
         raise RuntimeError(f"Could not create the file {name!r}")
@@ -228,28 +229,48 @@ def _write_file(
         if stream is None:
             raise RuntimeError("The document provider returned no output stream")
         try:
+            from StreamingCommunity.mobile.export import (
+                _file_size,
+                _raise_if_cancelled,
+            )
+
+            total = _file_size(local_path)
+            done = 0
+            if progress is not None:
+                progress(0, total)
             with open(local_path, "rb") as source:
                 while True:
+                    _raise_if_cancelled(should_cancel)
                     chunk = source.read(_CHUNK_SIZE)
                     if not chunk:
                         break
                     stream.write(chunk)
+                    done += len(chunk)
+                    if progress is not None:
+                        progress(done, total)
         finally:
             try:
                 stream.flush()
             finally:
                 stream.close()
     except Exception:
-        if created:
-            try:
-                DocumentsContract.deleteDocument(resolver, uri)
-            except Exception:
-                pass
+        # Remove the partial document too when the copy was cancelled: the
+        # file was already truncated by ``openOutputStream``, so leaving it
+        # would expose a broken video.
+        try:
+            DocumentsContract.deleteDocument(resolver, uri)
+        except Exception:
+            pass
         raise
 
 
 def copy_into_tree(
-    tree_uri: str, rel_dir: str, local_path: str, name: str | None = None
+    tree_uri: str,
+    rel_dir: str,
+    local_path: str,
+    name: str | None = None,
+    progress=None,
+    should_cancel=None,
 ) -> None:
     """Copy *local_path* below *tree_uri* into ``rel_dir``.
 
@@ -274,6 +295,8 @@ def copy_into_tree(
         sanitize_name(name),
         _mime_type(name),
         local_path,
+        progress=progress,
+        should_cancel=should_cancel,
     )
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 import tempfile
 import unittest
@@ -76,8 +77,24 @@ class TestMobileApi(unittest.TestCase):
         os.environ.pop(bootstrap.OUTPUT_ENV, None)
 
     def test_supported_services(self):
-        services = {item["id"] for item in self.api.list_services()}
-        self.assertEqual(services, {"streamingcommunity", "altadefinizione"})
+        services = {item["id"]: item for item in self.api.list_services()}
+        self.assertEqual(
+            set(services),
+            {
+                "streamingcommunity",
+                "altadefinizione",
+                "animeunity",
+                "animeworld",
+                "mangaworld",
+                "zlibrary",
+            },
+        )
+        self.assertEqual(services["mangaworld"]["category"], "Manga")
+        self.assertEqual(services["mangaworld"]["seasons"], "Volumi")
+        self.assertEqual(services["mangaworld"]["episodes"], "Capitoli")
+        self.assertEqual(services["zlibrary"]["category"], "Books")
+        self.assertFalse(services["zlibrary"]["supports_seasons"])
+        self.assertTrue(services["zlibrary"]["requires_login"])
 
     def test_entry_roundtrip(self):
         payload = {
@@ -98,7 +115,7 @@ class TestMobileApi(unittest.TestCase):
 
     def test_unknown_service_raises(self):
         with self.assertRaises(self.api.MobileError):
-            self.api._load("not-a-service")
+            self.api._provider("not-a-service")
 
     def test_empty_search_returns_empty(self):
         self.assertEqual(self.api.search("streamingcommunity", "   "), [])
@@ -119,15 +136,22 @@ class TestMobileApi(unittest.TestCase):
             "imdb_id": "tt1234567",
         }
 
-        for service in ("streamingcommunity", "altadefinizione"):
+        for service in (
+            "streamingcommunity",
+            "altadefinizione",
+            "animeunity",
+            "animeworld",
+        ):
             with self.subTest(service=service):
                 scraper = mock.Mock()
                 scraper.getEpisodeSeasons.return_value = ["episode-1", "episode-2"]
                 tracker = mock.Mock()
-                module = self.api._load(service)
+                downloader = importlib.import_module(
+                    f"StreamingCommunity.services.{service}.downloader"
+                )
                 with (
                     mock.patch.object(
-                        module,
+                        downloader,
                         "download_episode",
                         return_value=(None, False),
                     ) as download_episode,
@@ -143,12 +167,126 @@ class TestMobileApi(unittest.TestCase):
                         download_id="test-download",
                     )
 
-                scraper.getNumberSeason.assert_called_once()
+                scraper.getEpisodeSeasons.assert_called_once_with(2)
                 download_episode.assert_called_once_with(
                     "episode-2", 2, 2, scraper
                 )
                 self.assertFalse(result["success"])
                 tracker.start_download.assert_called_once()
+
+    def test_atomic_book_details_skip_network(self):
+        payload = {
+            "id": "42:hash",
+            "name": "A Book",
+            "type": "book",
+            "url": "https://example.test/book/42",
+            "series": False,
+            "category": "Books",
+        }
+        self.assertEqual(
+            self.api.get_details("zlibrary", payload),
+            {"type": "atomic", "name": "A Book", "seasons": []},
+        )
+
+    def test_manga_details_return_volumes_and_chapters(self):
+        from StreamingCommunity.services._base.object import Episode, Season
+
+        scraper = mock.Mock()
+        scraper.get_volumes.return_value = [Season(number=1, name="Volume 1")]
+        scraper.get_chapters_in_volume.return_value = [
+            Episode(number=1, name="Capitolo 1"),
+            Episode(number=2, name="Capitolo 2"),
+        ]
+        payload = {
+            "id": 7,
+            "name": "A Manga",
+            "type": "manga",
+            "url": "https://example.test/manga/7",
+            "series": True,
+            "category": "Manga",
+        }
+        with mock.patch.object(self.api, "_scraper", return_value=scraper):
+            details = self.api.get_details("mangaworld", payload)
+
+        self.assertEqual(details["type"], "series")
+        self.assertEqual(len(details["seasons"]), 1)
+        self.assertEqual(
+            [ep["name"] for ep in details["seasons"][0]["episodes"]],
+            ["Capitolo 1", "Capitolo 2"],
+        )
+
+    def test_book_download_uses_book_downloader(self):
+        context = mock.Mock()
+        tracker = mock.Mock()
+        payload = {
+            "id": "42:hash",
+            "name": "A Book",
+            "type": "book",
+            "url": "https://example.test/book/42",
+            "series": False,
+            "category": "Books",
+            "authors": "Someone",
+            "extension": "epub",
+        }
+        downloader = importlib.import_module(
+            "StreamingCommunity.services.zlibrary.downloader"
+        )
+        with (
+            mock.patch.object(
+                downloader, "download_book", return_value="/tmp/book.epub"
+            ) as download_book,
+            mock.patch.object(self.api, "download_tracker", tracker),
+            mock.patch.object(self.api, "context_tracker", context),
+        ):
+            result = self.api.download(
+                "zlibrary", payload, download_id="book-download"
+            )
+
+        download_book.assert_called_once()
+        self.assertTrue(result["success"])
+        self.assertEqual(result["path"], "/tmp/book.epub")
+        tracker.start_download.assert_called_once()
+
+
+class TestExportPhase(unittest.TestCase):
+    def test_progress_and_cancellation_are_wired(self):
+        from StreamingCommunity.mobile import api, export
+
+        with (
+            mock.patch.object(export, "publish_download") as publish,
+            mock.patch.object(
+                api.download_tracker, "update_export_progress"
+            ) as update,
+        ):
+
+            def fake_publish(path, progress=None, should_cancel=None):
+                progress(5, 10)
+                # Simulate the user pressing cancel while the copy runs.
+                api.cancel("dl-export")
+                self.assertTrue(should_cancel())
+                raise export.ExportCancelled("cancelled")
+
+            publish.side_effect = fake_publish
+            published, cancelled = api._export_download("dl-export", "/tmp/x.mkv")
+
+        self.assertIsNone(published)
+        self.assertTrue(cancelled)
+        update.assert_called_once()
+        download_id, percent, size = update.call_args.args
+        self.assertEqual(download_id, "dl-export")
+        self.assertAlmostEqual(percent, 50.0)
+        self.assertIn("/", size)
+        # The cancellation event is not leaked after the export ends.
+        self.assertEqual(api._export_cancels, {})
+
+    def test_cancel_without_export_is_a_noop(self):
+        from StreamingCommunity.mobile import api
+
+        with mock.patch.object(api.download_tracker, "request_stop") as stop:
+            api.cancel("nothing-running")
+
+        stop.assert_called_once_with("nothing-running")
+        self.assertEqual(api._export_cancels, {})
 
 
 if __name__ == "__main__":

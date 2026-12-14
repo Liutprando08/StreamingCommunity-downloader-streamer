@@ -1,7 +1,8 @@
 """Kivy shell for the headless downloader (Android v1).
 
-Supported services: StreamingCommunity and Altadefinizione.  Both already use
-the yt-dlp download engine, so the app only needs a thin UI on top of
+Supported services are declared in :data:`StreamingCommunity.mobile.api.SERVICES`
+(video, anime, manga and books).  They all go through the shared download
+engine, so the app only needs a thin UI on top of
 :mod:`StreamingCommunity.mobile.api`.
 """
 
@@ -41,7 +42,25 @@ from kivy.uix.widget import Widget
 from kivy.utils import escape_markup
 
 from foreground import DownloadNotification
-from wakelock import WakeLock
+try:
+    from wakelock import WakeLock
+except ImportError:  # pragma: no cover - module missing from this build
+
+    class WakeLock:  # type: ignore[no-redef]
+        """No-op stand-in so the app still runs without the wakelock module."""
+
+        def acquire(self) -> None:
+            pass
+
+        def release(self) -> None:
+            pass
+
+
+# SDL finishes the activity on Android's back button before Python ever sees
+# the key.  Trapping it makes SDL forward the event to Kivy (as Escape), so the
+# app can move a running download to the background instead of killing it.
+if os.environ.get("ANDROID_ARGUMENT"):
+    os.environ.setdefault("SDL_ANDROID_TRAP_BACK_BUTTON", "1")
 
 # AES-128 HLS is delegated to the bundled ffmpeg, which is linked against
 # OpenSSL and can therefore fetch the https:// playlist itself.
@@ -176,6 +195,7 @@ _DOWNLOAD_STATUS_LABELS = {
     "starting": "Avvio",
     "downloading": "Download",
     "Downloading ...": "Download",
+    "exporting": "Esportazione",
     "cancelling...": "Annullamento",
     "cancelled": "Annullato",
     "completed": "Completato",
@@ -201,6 +221,29 @@ def _truncate(value: object, limit: int = 160) -> str:
 def _clean_text(value: object) -> str:
     """Collapse whitespace so API-provided titles stay on one line."""
     return " ".join(str(value or "").split())
+
+
+def _entry_is_series(entry: dict) -> bool:
+    """Return whether a search hit walks the season/detail flow.
+
+    The mobile API sends ``series`` explicitly because a hit's ``type`` is not
+    reliable across catalogs (anime uses TV/OVA/ONA, films use movie/film).
+    """
+    if "series" in entry:
+        return bool(entry.get("series"))
+    return (entry.get("type") or "film") == "tv"
+
+
+def _entry_kind(entry: dict) -> str:
+    """Human label for a result row, aware of manga and books."""
+    category = entry.get("category")
+    if category == "Manga":
+        return "Manga"
+    if category == "Books":
+        return "Libro"
+    if category == "Anime":
+        return "Anime" if _entry_is_series(entry) else "Film"
+    return "Serie" if _entry_is_series(entry) else "Film"
 
 
 def _fit_text(widget: Label, inset: float = 0.0) -> Label:
@@ -470,14 +513,9 @@ class Icon(Widget):
                 x + s * 0.12, y + s * 0.24,
                 s * 0.76, s * 0.50, s * 0.09,
             )
-            self._l2.points = [
-                cx - s * 0.17, y + s * 0.83,
-                cx + s * 0.17, y + s * 0.83,
-            ]
-            self._l3.points = [
-                cx - s * 0.17, y + s * 0.83,
-                cx + s * 0.17, y + s * 0.83,
-            ]
+            # Two antenna lines above the screen.
+            self._l2.points = [cx, y + s * 0.74, cx - s * 0.17, y + s * 0.88]
+            self._l3.points = [cx, y + s * 0.74, cx + s * 0.17, y + s * 0.88]
         elif kind == "check":
             self._l1.points = [
                 cx - s * 0.30, cy,
@@ -1017,6 +1055,9 @@ class SectionHeader(BoxLayout):
             self.x + self.width, self.y + dp(0.5),
         ]
 
+    def set_title(self, title: str) -> None:
+        self._label.text = str(title or "").upper()
+
     def set_count(self, count) -> None:
         if count is None:
             self._badge_holder.width = 0
@@ -1163,7 +1204,7 @@ class MediaRow(SelectableRow):
 
         name = _clean_text(entry.get("name")) or "Senza titolo"
         year = _clean_text(entry.get("year"))
-        kind = "Serie" if entry.get("type") == "tv" else "Film"
+        kind = _entry_kind(entry)
         meta_parts = [f"[color={_MUTED_HEX}]{escape_markup(year)}[/color]"] if year else []
         meta_parts.append(f"[color={_ACCENT_HEX}]{kind}[/color]")
 
@@ -1278,17 +1319,26 @@ class SeriesSummary(Card):
         titles.add_widget(_fit_text(self._meta))
         self.add_widget(titles)
 
-    def set_entry(self, entry: dict, season_count: int = 0) -> None:
+    def set_entry(
+        self, entry: dict, season_count: int = 0,
+        labels: dict | None = None,
+    ) -> None:
+        labels = labels or {}
         name = _clean_text(entry.get("name")) or "Senza titolo"
         year = _clean_text(entry.get("year"))
         parts = []
         if year:
             parts.append(f"[color={_MUTED_HEX}]{escape_markup(year)}[/color]")
-        parts.append(f"[color={_ACCENT_HEX}]Serie[/color]")
+        entity = labels.get("entity") or (
+            "Serie" if _entry_is_series(entry) else "Film"
+        )
+        parts.append(f"[color={_ACCENT_HEX}]{escape_markup(entity)}[/color]")
         if season_count:
-            label = "stagione" if season_count == 1 else "stagioni"
+            singular = labels.get("season") or "Stagione"
+            plural = labels.get("seasons") or "Stagioni"
+            noun = singular if season_count == 1 else plural
             parts.append(
-                f"[color={_MUTED_HEX}]{season_count} {label}[/color]"
+                f"[color={_MUTED_HEX}]{season_count} {noun.lower()}[/color]"
             )
 
         self._title.text = name
@@ -1331,14 +1381,17 @@ class NumberBadge(Widget):
 
 
 class EpisodeRow(SelectableRow):
-    def __init__(self, season: int, episode: dict, on_pick, **kwargs):
+    def __init__(
+        self, season: int, episode: dict, on_pick, noun: str = "Episodio",
+        **kwargs,
+    ):
         self.season = season
         self.index = int(episode.get("index") or 0)
         kwargs.setdefault("size_hint_y", None)
         kwargs.setdefault("height", dp(56))
         super().__init__(**kwargs)
 
-        name = _clean_text(episode.get("name")) or f"Episodio {self.index}"
+        name = _clean_text(episode.get("name")) or f"{noun} {self.index}"
         self._badge = NumberBadge(f"{self.index:02d}")
         self._name = Label(
             text=name,
@@ -1501,6 +1554,7 @@ class MobileRoot(BoxLayout):
         )
 
         self.service_ids: dict[str, str] = {}
+        self.service_meta: dict[str, dict] = {}
         self.service = "streamingcommunity"
         self.entry: dict | None = None
         self.selection: tuple[int, int] | None = None
@@ -1634,6 +1688,7 @@ class MobileRoot(BoxLayout):
 
         for service in services_info:
             self.service_ids[service["label"]] = service["id"]
+            self.service_meta[service["id"]] = service
             chip = ChipButton(text=service["label"])
             chip.service_id = service["id"]
             chip.bind(on_release=lambda btn: self._select_service(btn.service_id))
@@ -1643,6 +1698,20 @@ class MobileRoot(BoxLayout):
 
         if not self._service_buttons:
             self.service_ids["StreamingCommunity"] = "streamingcommunity"
+            self.service_meta["streamingcommunity"] = {
+                "id": "streamingcommunity",
+                "label": "StreamingCommunity",
+                "category": "Film_Serie",
+                "flow": "episode",
+                "supports_seasons": True,
+                "entity": "Serie",
+                "film": "Film",
+                "season": "Stagione",
+                "seasons": "Stagioni",
+                "episode": "Episodio",
+                "episodes": "Episodi",
+                "prefix": "S",
+            }
             chip = ChipButton(text="StreamingCommunity", selected=True)
             chip.service_id = "streamingcommunity"
             chip.bind(on_release=lambda btn: self._select_service(btn.service_id))
@@ -1655,7 +1724,7 @@ class MobileRoot(BoxLayout):
         row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(8))
         self.query_input = ThemedTextInput(
             flat=True,
-            hint_text="Cerca un film o una serie…",
+            hint_text="Cerca un titolo…",
             multiline=False,
             write_tab=False,
             font_size="14sp",
@@ -1712,7 +1781,7 @@ class MobileRoot(BoxLayout):
         self.results_grid.add_widget(
             EmptyState(
                 "Cerca un titolo",
-                "Film e serie dai tuoi servizi preferiti.",
+                "Film, serie, anime, manga e libri.",
                 icon="search",
             )
         )
@@ -1729,7 +1798,8 @@ class MobileRoot(BoxLayout):
         )
         self.details_summary = SeriesSummary()
         self.details_box.add_widget(self.details_summary)
-        self.details_box.add_widget(SectionHeader("Stagioni"))
+        self.seasons_heading = SectionHeader("Stagioni")
+        self.details_box.add_widget(self.seasons_heading)
 
         season_scroll = ScrollView(
             size_hint_y=None,
@@ -1837,12 +1907,55 @@ class MobileRoot(BoxLayout):
     def _service_id(self) -> str:
         return self.service
 
+    def _labels(self) -> dict:
+        """Per-service nouns (Stagioni/Volumi, Episodi/Capitoli, ...)."""
+        info = self.service_meta.get(self.service) or {}
+        # Books have empty season/episode nouns, so test ``entity`` instead.
+        if info.get("entity"):
+            return info
+        return {
+            "entity": "Serie",
+            "film": "Film",
+            "season": "Stagione",
+            "seasons": "Stagioni",
+            "episode": "Episodio",
+            "episodes": "Episodi",
+            "prefix": "S",
+        }
+
+    def _episode_marker(self, labels: dict) -> str:
+        return "C" if labels.get("prefix") == "V" else "E"
+
     def _select_service(self, service_id: str) -> None:
         if self._busy:
             return
+        changed = service_id != self.service
         self.service = service_id
         for chip in self._service_buttons:
             chip.selected = getattr(chip, "service_id", None) == service_id
+        if changed:
+            self.entry = None
+            self.results_grid.clear_widgets()
+            self._result_buttons = []
+            self.results_heading.set_count(None)
+            self.results_grid.add_widget(
+                EmptyState(
+                    "Cerca un titolo",
+                    "Film, serie, anime, manga e libri.",
+                    icon="search",
+                )
+            )
+            self._clear_details()
+            info = self.service_meta.get(service_id) or {}
+            label = info.get("label", service_id)
+            if info.get("requires_login"):
+                self._set_status(
+                    f"{label}: richiede un account configurato in "
+                    "Conf/login.json.",
+                    "warning",
+                )
+            else:
+                self._set_status(f"Servizio: {label}")
 
     def _set_status(self, message: object, kind: str = "info"):
         self.status.set_message(_truncate(message, 220), kind)
@@ -1879,18 +1992,23 @@ class MobileRoot(BoxLayout):
         self._sync_download_button()
 
     def _sync_download_button(self):
+        labels = self._labels()
         if self.entry is None:
             text = "Scarica"
             enabled = False
-        elif (self.entry.get("type") or "film") != "tv":
-            text = "Scarica film"
+        elif not _entry_is_series(self.entry):
+            noun = labels.get("film") or "Film"
+            text = f"Scarica {noun.lower()}"
             enabled = True
         elif self.selection is not None:
             season, episode = self.selection
-            text = f"Scarica S{season}E{episode:02d}"
+            prefix = labels.get("prefix") or "S"
+            marker = self._episode_marker(labels)
+            text = f"Scarica {prefix}{season}{marker}{episode:02d}"
             enabled = True
         else:
-            text = "Scegli un episodio"
+            noun = labels.get("episode") or "Episodio"
+            text = f"Scegli un {noun.lower()}"
             enabled = False
 
         self.download_button.text = text
@@ -1908,12 +2026,14 @@ class MobileRoot(BoxLayout):
                 box.parent.remove_widget(box)
 
     def _clear_details(self):
+        labels = self._labels()
         self.selection = None
         self.seasons.clear()
         self.season_row.clear_widgets()
         self._season_chips = []
         self.episodes_grid.clear_widgets()
-        self.episodes_heading.text = "EPISODI"
+        self.seasons_heading.set_title(labels.get("seasons") or "Stagioni")
+        self.episodes_heading.set_title(labels.get("episodes") or "Episodi")
         self.episodes_heading.set_count(None)
         self._episode_buttons = []
         self._detach_series_sections()
@@ -2100,36 +2220,49 @@ class MobileRoot(BoxLayout):
         for button in self._result_buttons:
             button.selected = button.entry is entry
 
-        if (entry.get("type") or "film") != "tv":
+        labels = self._labels()
+        if not _entry_is_series(entry):
             self._sync_download_button()
-            self._set_status(f"Film selezionato: {entry.get('name')}")
+            noun = labels.get("film") or "Film"
+            self._set_status(
+                f"{noun} selezionato: {entry.get('name')}"
+            )
             return
 
-        self._set_status(f"Carico le stagioni di {entry.get('name')}…")
+        noun = (labels.get("seasons") or "Stagioni").lower()
+        self._set_status(f"Carico {noun} di {entry.get('name')}…")
         service = self._service_id()
         self._run_bg(
             lambda: api.get_details(service, entry),
             self._render_series,
             lambda exc: self._set_status(
-                f"Stagioni non disponibili: {exc}", "error"
+                f"Dettagli non disponibili: {exc}", "error"
             ),
         )
 
     def _render_series(self, details: dict):
+        labels = self._labels()
         seasons = details.get("seasons") or []
         if not seasons:
-            self._set_status("Nessuna stagione trovata.", "error")
+            noun = (labels.get("seasons") or "Stagioni").lower()
+            self._set_status(f"Nessun {noun} trovato.", "error")
             return
 
-        self.details_summary.set_entry(self.entry or {}, len(seasons))
+        self.details_summary.set_entry(
+            self.entry or {}, len(seasons), labels
+        )
+        self.seasons_heading.set_title(
+            labels.get("seasons") or "Stagioni"
+        )
 
         self.seasons.clear()
         self.season_row.clear_widgets()
         self._season_chips = []
+        prefix = labels.get("prefix") or "S"
         for season in seasons:
             number = season.get("number")
             self.seasons[number] = season.get("episodes") or []
-            chip = ChipButton(text=f"S{number}")
+            chip = ChipButton(text=f"{prefix}{number}")
             chip.season_number = number
             chip.bind(
                 on_release=lambda btn: self._select_season(
@@ -2141,8 +2274,12 @@ class MobileRoot(BoxLayout):
 
         self._attach_series_sections()
         self._select_season(seasons[0].get("number"))
+        singular = labels.get("season") or "Stagione"
+        plural = labels.get("seasons") or "Stagioni"
+        noun = singular if len(seasons) == 1 else plural
+        unit = labels.get("episode") or "Episodio"
         self._set_status(
-            f"{len(seasons)} stagioni · scegli un episodio"
+            f"{len(seasons)} {noun.lower()} · scegli un {unit.lower()}"
         )
         Clock.schedule_once(lambda *_: self._scroll_to_details(), 0.15)
 
@@ -2153,24 +2290,36 @@ class MobileRoot(BoxLayout):
             chip.selected = getattr(chip, "season_number", None) == number
         self._render_episodes(number)
         if announce:
+            labels = self._labels()
             episodes = self.seasons.get(number, [])
+            singular = labels.get("season") or "Stagione"
+            plural = labels.get("seasons") or "Stagioni"
+            noun = singular if len(self._season_chips) == 1 else plural
+            unit = labels.get("episode") or "Episodio"
+            units = labels.get("episodes") or "Episodi"
+            count = len(episodes)
+            unit = unit if count == 1 else units
             self._set_status(
-                f"Stagione S{number} · {len(episodes)} episodi"
+                f"{noun} {number} · {count} {unit.lower()}"
             )
             Clock.schedule_once(lambda *_: self._scroll_to_details(), 0.1)
 
     def _render_episodes(self, season_number):
+        labels = self._labels()
         self.episodes_grid.clear_widgets()
         self._episode_buttons = []
         self.selection = None
         self._sync_download_button()
 
         episodes = self.seasons.get(season_number, [])
-        self.episodes_heading.text = f"EPISODI  ·  S{season_number}"
+        prefix = labels.get("prefix") or "S"
+        heading = labels.get("episodes") or "Episodi"
+        self.episodes_heading.set_title(f"{heading}  ·  {prefix}{season_number}")
         self.episodes_heading.set_count(len(episodes))
+        noun = labels.get("episode") or "Episodio"
         for index, episode in enumerate(episodes):
             button = EpisodeRow(
-                season_number, episode, self._on_episode
+                season_number, episode, self._on_episode, noun=noun
             )
             self._episode_buttons.append(button)
             self.episodes_grid.add_widget(button)
@@ -2179,16 +2328,19 @@ class MobileRoot(BoxLayout):
         if not episodes:
             self.episodes_grid.add_widget(
                 EmptyState(
-                    "Nessun episodio",
-                    "Questa stagione non contiene episodi.",
+                    f"Nessun {noun.lower()}",
+                    f"Non ci sono {noun.lower()} disponibili qui.",
                     icon="tv",
                 )
             )
-            self._set_status("Nessun episodio per questa stagione.")
+            self._set_status(
+                f"Nessun {noun.lower()} per questa selezione."
+            )
 
     def _on_episode(self, season: int, episode: dict):
         if self._busy:
             return
+        labels = self._labels()
         index = int(episode.get("index") or 0)
         self.selection = (season, index)
         for button in self._episode_buttons:
@@ -2198,7 +2350,11 @@ class MobileRoot(BoxLayout):
         self._sync_download_button()
         name = _clean_text(episode.get("name"))
         suffix = f" · {name}" if name else ""
-        self._set_status(f"Selezionato S{season}E{index:02d}{suffix}")
+        prefix = labels.get("prefix") or "S"
+        marker = self._episode_marker(labels)
+        self._set_status(
+            f"Selezionato {prefix}{season}{marker}{index:02d}{suffix}"
+        )
 
     # ── download ──────────────────────────────────────────────────────────
     def start_download(self):
@@ -2236,12 +2392,12 @@ class MobileRoot(BoxLayout):
                 )
             except Exception as exc:
                 traceback.print_exc()
+                # Bind the message now: ``exc`` is deleted when the except
+                # block ends, before the Clock runs this callback.
+                message = str(exc)
                 Clock.schedule_once(
-                    lambda *_: self._download_finished(
-                        {
-                            "success": False,
-                            "error": str(exc),
-                        }
+                    lambda *_, msg=message: self._download_finished(
+                        {"success": False, "error": msg}
                     ),
                     0,
                 )
@@ -2271,7 +2427,13 @@ class MobileRoot(BoxLayout):
             self._animate_progress(100)
             self.progress.set_state("success")
             path = result.get("path")
-            if (
+            if result.get("export_cancelled"):
+                self._set_progress("Esportazione annullata", "warning")
+                self._set_status(
+                    "Esportazione annullata: il file resta nella memoria privata.",
+                    "warning",
+                )
+            elif (
                 os.environ.get("ANDROID_ARGUMENT")
                 and not result.get("exported")
             ):
@@ -2358,9 +2520,10 @@ class StreamingCommunityMobileApp(App):
         return self.root_widget
 
     def _on_keyboard(self, _window, key, *_args):
-        # 27 is Android back (button or gesture) and Esc on desktop.  By
-        # default Kivy answers it with finish(), which kills the process and
-        # the download thread with it (on_pause is never involved).
+        # 27 is Android back (button or gesture) and Esc on desktop.  On
+        # Android Kivy's default handler sends the app to the background; the
+        # trap in the module header keeps SDL from finishing the activity
+        # before Python gets the event.
         if key != 27:
             return False
         root = getattr(self, "root_widget", None)
@@ -2368,10 +2531,17 @@ class StreamingCommunityMobileApp(App):
             return False
         if root.dismiss_popup():
             return True
-        if root.download_active() and self._move_task_to_back():
-            # Behave like Home: the app goes to the background, the download
-            # keeps running under the wake lock.
+        if root.download_active():
+            # Behave like Home: the app goes to the background and the
+            # download keeps running under the foreground service.  Never
+            # fall through to finish() here: that would kill the process and
+            # the download thread with it.
+            self._move_task_to_back()
             return True
+        if os.environ.get("ANDROID_ARGUMENT"):
+            # No download in progress and nothing to dismiss: leave the app
+            # (the default desktop behaviour, closing the window, is kept).
+            return self._finish_app()
         return False
 
     @staticmethod
@@ -2383,6 +2553,20 @@ class StreamingCommunityMobileApp(App):
 
             activity = autoclass("org.kivy.android.PythonActivity").mActivity
             return bool(activity.moveTaskToBack(True))
+        except Exception:
+            return False
+
+    @staticmethod
+    def _finish_app() -> bool:
+        try:
+            from jnius import autoclass  # type: ignore[import-not-found]
+
+            activity = autoclass("org.kivy.android.PythonActivity").mActivity
+            try:
+                activity.finishAndRemoveTask()
+            except Exception:
+                activity.finish()
+            return True
         except Exception:
             return False
 

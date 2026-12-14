@@ -166,7 +166,9 @@ class TreeExportTest(unittest.TestCase):
 
         calls = []
         with mock.patch.object(
-            saf, "copy_into_tree", side_effect=lambda *args: calls.append(args)
+            saf,
+            "copy_into_tree",
+            side_effect=lambda *args, **kwargs: calls.append(args),
         ):
             published = export._publish_tree(
                 self.local, "Movie/Matrix", "Matrix.mkv", "content://tree/x"
@@ -182,7 +184,9 @@ class TreeExportTest(unittest.TestCase):
         with open(sidecar, "w", encoding="utf-8") as handle:
             handle.write("1\n")
 
-        def flaky(tree_uri, rel_dir, local_path, name=None):
+        def flaky(
+            tree_uri, rel_dir, local_path, name=None, progress=None, should_cancel=None
+        ):
             if str(local_path).endswith(".srt"):
                 raise OSError("no space")
 

@@ -1,15 +1,17 @@
 """Minimal headless API used by the Android shell.
 
-Only services that already use the yt-dlp download engine are exposed.  The
-module is intentionally synchronous; the Kivy app calls it from worker threads
-and polls :func:`download_state` from the UI thread.
+Services are declared in :data:`SERVICES` and driven through the TUI provider
+layer, which already knows each catalog's flow (seasons/episodes, volumes/
+chapters, or one atomic file per result).  The module is intentionally
+synchronous; the Kivy app calls it from worker threads and polls
+:func:`download_state` from the UI thread.
 """
 
 from __future__ import annotations
 
-import importlib
 import os
 import threading
+import time
 import uuid
 from typing import Any, Callable
 
@@ -26,12 +28,64 @@ SERVICES: dict[str, dict[str, str]] = {
         "label": "Altadefinizione",
         "module": "StreamingCommunity.services.altadefinizione",
     },
+    "animeunity": {
+        "label": "AnimeUnity",
+        "module": "StreamingCommunity.services.animeunity",
+    },
+    "animeworld": {
+        "label": "AnimeWorld",
+        "module": "StreamingCommunity.services.animeworld",
+    },
+    "mangaworld": {
+        "label": "MangaWorld",
+        "module": "StreamingCommunity.services.mangaworld",
+    },
+    "zlibrary": {
+        "label": "Z-Library",
+        "module": "StreamingCommunity.services.zlibrary",
+        "requires_login": "1",
+    },
+}
+
+# Flow-specific nouns for the Android UI.  Books are atomic (one file per
+# entry), manga walks volumes/chapters, the rest use seasons/episodes.
+_VIDEO_LABELS = {
+    "entity": "Serie",
+    "film": "Film",
+    "season": "Stagione",
+    "seasons": "Stagioni",
+    "episode": "Episodio",
+    "episodes": "Episodi",
+    "prefix": "S",
+}
+_MANGA_LABELS = {
+    "entity": "Manga",
+    "film": "Manga",
+    "season": "Volume",
+    "seasons": "Volumi",
+    "episode": "Capitolo",
+    "episodes": "Capitoli",
+    "prefix": "V",
+}
+_BOOK_LABELS = {
+    "entity": "Libro",
+    "film": "Libro",
+    "season": "",
+    "seasons": "",
+    "episode": "",
+    "episodes": "",
+    "prefix": "",
 }
 
 _LOCK = threading.RLock()
-_modules: dict[str, Any] = {}
-_scrapper_modules: dict[str, Any] = {}
 _scrapers: dict[tuple[str, str], Any] = {}
+_providers: dict[str, Any] = {}
+
+# Cancellation events for the shared-storage copy that runs after the
+# downloader has already closed its tracker entry.  The tracker drops its own
+# stop event when a download completes, so the export phase needs its own.
+_EXPORT_LOCK = threading.Lock()
+_export_cancels: dict[str, threading.Event] = {}
 
 
 class MobileError(RuntimeError):
@@ -49,27 +103,80 @@ def configure() -> None:
     context_tracker.is_gui = True
 
 
-def list_services() -> list[dict[str, str]]:
-    return [
-        {"id": key, "label": value["label"]}
-        for key, value in SERVICES.items()
-    ]
+def list_services() -> list[dict[str, Any]]:
+    """Return the service chips plus the flow metadata the Android UI needs."""
+    services: list[dict[str, Any]] = []
+    for key, value in SERVICES.items():
+        try:
+            provider = _provider(key)
+        except MobileError:
+            # A provider that is not registered in this build must not take
+            # the whole service list (and the app start-up) down with it.
+            continue
+        category = str(getattr(provider, "category", "") or "")
+        labels = (
+            _MANGA_LABELS
+            if category == "Manga"
+            else _BOOK_LABELS
+            if category == "Books"
+            else _VIDEO_LABELS
+        )
+        services.append(
+            {
+                "id": key,
+                "label": value["label"],
+                "category": category,
+                "flow": str(getattr(provider, "flow", "episode")),
+                "supports_seasons": bool(
+                    getattr(provider, "supports_seasons", True)
+                ),
+                "requires_login": "requires_login" in value,
+                **labels,
+            }
+        )
+    return services
 
 
-def _load(service: str):
+def _provider(service: str):
+    """Return the TUI provider for *service* (single source of flow logic)."""
     if service not in SERVICES:
         raise MobileError(f"Unsupported service: {service}")
 
     with _LOCK:
-        module = _modules.get(service)
-        if module is None:
-            module = importlib.import_module(SERVICES[service]["module"])
-            _modules[service] = module
-        return module
+        provider = _providers.get(service)
+        if provider is None:
+            from StreamingCommunity.cli.tui.providers import registry
+
+            provider = registry.get(service)
+            if provider is None:
+                raise MobileError(f"Unsupported service: {service}")
+            _providers[service] = provider
+        return provider
 
 
-def _entry_payload(entry: Entries) -> dict[str, Any]:
-    return {
+_BASE_ENTRY_FIELDS = (
+    "id",
+    "name",
+    "type",
+    "year",
+    "url",
+    "imdb_id",
+    "slug",
+    "desc",
+    "score",
+)
+_EXTRA_ENTRY_FIELDS = (
+    "size",
+    "provider_language",
+    "tmdb_id",
+    "authors",
+    "extension",
+    "image",
+)
+
+
+def _entry_payload(entry: Entries, provider: Any | None = None) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "id": entry.id,
         "name": entry.name or "",
         "type": entry.type or "film",
@@ -80,9 +187,24 @@ def _entry_payload(entry: Entries) -> dict[str, Any]:
         "desc": entry.desc or "",
         "score": entry.score or "",
     }
+    for field in _EXTRA_ENTRY_FIELDS:
+        value = getattr(entry, field, None)
+        if value not in (None, ""):
+            payload[field] = value
+    if provider is not None:
+        # The Android UI uses this instead of guessing from ``type`` (anime
+        # hits use TV/OVA/ONA while manga/books are their own media types).
+        payload["series"] = bool(provider.is_series(entry))
+        payload["category"] = str(getattr(provider, "category", "") or "")
+    return payload
 
 
 def _entry_from_payload(payload: dict[str, Any]) -> Entries:
+    extras = {
+        key: value
+        for key, value in payload.items()
+        if key not in _BASE_ENTRY_FIELDS and key not in ("series", "category")
+    }
     return Entries(
         id=payload.get("id"),
         name=payload.get("name"),
@@ -93,6 +215,7 @@ def _entry_from_payload(payload: dict[str, Any]) -> Entries:
         slug=payload.get("slug") or "",
         desc=payload.get("desc") or "",
         score=payload.get("score") or "",
+        **extras,
     )
 
 
@@ -102,60 +225,69 @@ def search(service: str, query: str, limit: int = 30) -> list[dict[str, Any]]:
     if not query:
         return []
 
-    module = _load(service)
+    provider = _provider(service)
     try:
-        with _LOCK:
-            module.title_search(query)
-            entries = list(module.entries_manager.media_list)[:limit]
+        entries = list(provider.search(query))[:limit]
     except Exception as exc:  # network / parsing errors become user-facing
         raise MobileError(f"Search failed: {exc}") from exc
 
-    return [_entry_payload(entry) for entry in entries]
+    return [_entry_payload(entry, provider) for entry in entries]
 
 
 def _scraper(service: str, entry: Entries):
-    _load(service)
+    provider = _provider(service)
+    key = (
+        service,
+        str(entry.url or getattr(entry, "slug", "") or entry.imdb_id or entry.id),
+    )
     with _LOCK:
-        scrapper_module = _scrapper_modules.get(service)
-        if scrapper_module is None:
-            scrapper_module = importlib.import_module(
-                f"{SERVICES[service]['module']}.scrapper"
-            )
-            _scrapper_modules[service] = scrapper_module
-
-        key = (service, entry.url or str(entry.imdb_id))
         scraper = _scrapers.get(key)
-        if scraper is None:
-            scraper = scrapper_module.GetSerieInfo(
-                entry.imdb_id,
-                entry.name,
-                url=entry.url,
-            )
-            _scrapers[key] = scraper
+        if scraper is not None:
+            return scraper
+
+    # Scraper construction hits the network for some services (AnimeWorld),
+    # so do not hold the global lock while it runs.
+    scraper = provider.new_series_scraper(entry)
+
+    with _LOCK:
+        existing = _scrapers.get(key)
+        if existing is not None:
+            return existing
+        _scrapers[key] = scraper
         return scraper
 
 
+def _episode_payload(episode: Any, index: int, provider: Any) -> dict[str, Any]:
+    labels = _MANGA_LABELS if getattr(provider, "category", "") == "Manga" else _VIDEO_LABELS
+    return {
+        "index": index + 1,
+        "number": getattr(episode, "number", index + 1),
+        "name": getattr(episode, "name", None)
+        or f"{labels['episode']} {index + 1}",
+    }
+
+
 def get_details(service: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Return seasons/episodes for a series entry, or a film marker."""
+    """Return seasons/volumes and episodes/chapters for a series entry."""
+    provider = _provider(service)
     entry = _entry_from_payload(payload)
-    if (entry.type or "film") != "tv":
-        return {"type": "film", "name": entry.name, "seasons": []}
+
+    if not provider.is_series(entry) or not getattr(
+        provider, "supports_seasons", True
+    ):
+        return {"type": "atomic", "name": entry.name, "seasons": []}
 
     try:
         scraper = _scraper(service, entry)
-        scraper.getNumberSeason()
         seasons: list[dict[str, Any]] = []
-        for season in scraper.seasons_manager.seasons:
-            episodes = scraper.getEpisodeSeasons(season.number)
+        for season in provider.seasons(scraper):
+            episodes = provider.episodes(scraper, season.number)
             seasons.append(
                 {
                     "number": season.number,
+                    "name": getattr(season, "name", "") or "",
                     "episodes": [
-                        {
-                            "index": index + 1,
-                            "number": getattr(episode, "number", index + 1),
-                            "name": episode.name or f"Episodio {index + 1}",
-                        }
+                        _episode_payload(episode, index, provider)
                         for index, episode in enumerate(episodes)
                     ],
                 }
@@ -166,14 +298,74 @@ def get_details(service: str, payload: dict[str, Any]) -> dict[str, Any]:
     return {"type": "series", "name": entry.name, "seasons": seasons}
 
 
-def _media_type(entry: Entries) -> str:
+def _media_type(entry: Entries, provider: Any | None = None) -> str:
+    category = str(getattr(provider, "category", "") or "")
+    if category == "Manga":
+        return "Manga"
+    if category == "Books":
+        return "Libro"
+    if provider is not None:
+        return "Serie" if provider.is_series(entry) else "Film"
     return "Serie" if (entry.type or "film") == "tv" else "Film"
 
 
-def _title(entry: Entries, season: int | None, episode: int | None) -> str:
+def _title(
+    entry: Entries,
+    season: int | None,
+    episode: int | None,
+    provider: Any | None = None,
+) -> str:
     if season is None or episode is None:
         return entry.name or "Download"
+    if provider is not None and getattr(provider, "category", "") == "Manga":
+        return f"{entry.name or 'Manga'} V{season} C{episode}"
     return f"{entry.name or 'Series'} S{season}E{episode}"
+
+
+def _export_download(download_id: str, path: str) -> tuple[str | None, bool]:
+    """Copy the finished file to shared storage, reporting progress.
+
+    Returns ``(published_path, cancelled)``.  ``published_path`` is ``None``
+    when the export is disabled or failed (the private file is kept).
+    Cancellation aborts the copy without touching the private file.
+    """
+    from StreamingCommunity.mobile.export import ExportCancelled, publish_download
+    from StreamingCommunity.utils import internet_manager
+
+    cancel_event = threading.Event()
+    with _EXPORT_LOCK:
+        _export_cancels[download_id] = cancel_event
+
+    last_report = -1.0
+
+    def on_progress(done: int, total: int) -> None:
+        nonlocal last_report
+        now = time.monotonic()
+        finished = bool(total) and done >= total
+        if not finished and now - last_report < 0.25:
+            return
+        last_report = now
+        percent = (done / total * 100.0) if total else 0.0
+        size = None
+        if total:
+            size = (
+                f"{internet_manager.format_file_size(done)}/"
+                f"{internet_manager.format_file_size(total)}"
+            )
+        download_tracker.update_export_progress(download_id, percent, size)
+
+    try:
+        published = publish_download(
+            path,
+            progress=on_progress,
+            should_cancel=cancel_event.is_set,
+        )
+        return published, False
+    except ExportCancelled:
+        return None, True
+    finally:
+        with _EXPORT_LOCK:
+            _export_cancels.pop(download_id, None)
 
 
 def download(
@@ -184,16 +376,17 @@ def download(
     download_id: str | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """Download a film or a single episode. Blocking: call from a thread."""
-    module = _load(service)
+    """Download a film, book, episode or chapter. Blocking: call from a thread."""
+    provider = _provider(service)
     entry = _entry_from_payload(payload)
     download_id = download_id or uuid.uuid4().hex[:12]
 
     context_tracker.is_gui = True
+    context_tracker.reset_download_result()
     context_tracker.download_id = download_id
     context_tracker.site_name = service
-    context_tracker.media_type = _media_type(entry)
-    context_tracker.title = _title(entry, season, episode)
+    context_tracker.media_type = _media_type(entry, provider)
+    context_tracker.title = _title(entry, season, episode, provider)
 
     download_tracker.start_download(
         download_id,
@@ -209,23 +402,25 @@ def download(
     result: Any = None
     error: str | None = None
     try:
-        if season is not None and episode is not None:
+        if (
+            provider.flow == "episode"
+            and season is not None
+            and episode is not None
+        ):
             scraper = _scraper(service, entry)
-            # A fresh scraper has no seasons cached yet; getEpisodeSeasons()
-            # then returns an empty list even for valid episodes.  Loading the
-            # season list first makes downloads work without a prior
-            # get_details() call (and is a no-op when seasons are cached).
-            scraper.getNumberSeason()
-            episodes = scraper.getEpisodeSeasons(season)
+            # A fresh scraper may not have seasons/volumes cached yet; loading
+            # them first makes downloads work without a prior get_details()
+            # call (and is a no-op when they are cached).
+            episodes = provider.episodes(scraper, season)
             if not (1 <= episode <= len(episodes)):
                 raise MobileError(
                     f"Episode {episode} is out of range (1-{len(episodes)})"
                 )
-            result = module.download_episode(
+            result = provider.download_episode(
                 episodes[episode - 1], season, episode, scraper
             )
         else:
-            result = module.download_film(entry)
+            result = provider.download_film(entry)
     except Exception as exc:
         error = str(exc)
         download_tracker.update_status(download_id, "failed")
@@ -242,18 +437,19 @@ def download(
     if not success and error is None:
         if stopped:
             error = "cancelled"
-        elif result is None:
-            error = "No downloadable stream found"
+        elif not path:
+            # Prefer the reason reported by the engine over a generic message.
+            reported = context_tracker.download_errors
+            error = reported[-1] if reported else "No downloadable stream found"
 
     # Android keeps downloads in the private directory (needed by ffmpeg);
     # move the finished file into Movies/StreamingCommunity so it is visible
     # to file managers and the gallery.  On failure the private copy is kept.
     exported = False
+    export_cancelled = False
     if success and path:
         try:
-            from StreamingCommunity.mobile.export import publish_download
-
-            published = publish_download(path)
+            published, export_cancelled = _export_download(download_id, path)
         except Exception:
             published = None
         if published:
@@ -264,7 +460,7 @@ def download(
     download_tracker.complete_download(
         download_id,
         success=success,
-        error=error,
+        error="export_cancelled" if export_cancelled else error,
         path=path,
     )
 
@@ -276,6 +472,7 @@ def download(
                 "success": success,
                 "path": path,
                 "exported": exported,
+                "export_cancelled": export_cancelled,
                 "error": error,
             }
         )
@@ -285,6 +482,7 @@ def download(
         "success": success,
         "path": path,
         "exported": exported,
+        "export_cancelled": export_cancelled,
         "stopped": stopped,
         "error": error,
     }
@@ -303,6 +501,10 @@ def download_state(download_id: str) -> dict[str, Any] | None:
 
 def cancel(download_id: str) -> None:
     download_tracker.request_stop(download_id)
+    with _EXPORT_LOCK:
+        event = _export_cancels.get(download_id)
+    if event is not None:
+        event.set()
 
 
 def history(limit: int = 20) -> list[dict[str, Any]]:
@@ -313,5 +515,4 @@ def clear_cache() -> None:
     """Drop cached service modules/scrapers (e.g. after changing the domain)."""
     with _LOCK:
         _scrapers.clear()
-        _scrapper_modules.clear()
-        _modules.clear()
+        _providers.clear()

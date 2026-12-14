@@ -1,10 +1,11 @@
 """Headless entry points for the Android (Kivy) shell.
 
-Only the services that already download through the ``yt-dlp`` engine are
-exposed here (``streamingcommunity`` and ``altadefinizione``).  Keeping this
-module free of ``StreamingCommunity`` imports is important: ``prepare()`` must
-run *before* :class:`~StreamingCommunity.utils.config.ConfigManager` is
-instantiated, because that is when the configuration directory is resolved.
+The exposed services are declared in :mod:`StreamingCommunity.mobile.api`
+(video via the shared download engine, plus anime, manga and books).  Keeping
+this module free of ``StreamingCommunity`` imports is important:
+``prepare()`` must run *before*
+:class:`~StreamingCommunity.utils.config.ConfigManager` is instantiated,
+because that is when the configuration directory is resolved.
 """
 
 from __future__ import annotations

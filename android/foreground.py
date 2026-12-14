@@ -57,13 +57,14 @@ class DownloadNotification:
             return False
 
         self._active = True
-        self._stop_event.clear()
+        stop_event = threading.Event()
+        self._stop_event = stop_event
         if state_getter is not None:
             # The Kivy Clock is paused in the background, so progress is
             # pushed to the notification from a plain thread.
             self._thread = threading.Thread(
                 target=self._run,
-                args=(state_getter,),
+                args=(state_getter, stop_event),
                 name="download-notification",
                 daemon=True,
             )
@@ -81,8 +82,12 @@ class DownloadNotification:
         except Exception:
             pass
 
-    def _run(self, state_getter: Callable[[], dict[str, Any] | None]) -> None:
-        while not self._stop_event.wait(_UPDATE_INTERVAL):
+    def _run(
+        self,
+        state_getter: Callable[[], dict[str, Any] | None],
+        stop_event: threading.Event,
+    ) -> None:
+        while not stop_event.wait(_UPDATE_INTERVAL):
             try:
                 state = state_getter()
                 if not state:

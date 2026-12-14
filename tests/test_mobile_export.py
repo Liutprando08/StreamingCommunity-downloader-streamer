@@ -114,6 +114,44 @@ class CopyTest(unittest.TestCase):
         export._copy_to_stream(name, stream, chunk_size=4)
         self.assertEqual(stream.chunks, [b"abcd", b"efgh", b"ij"])
 
+    def test_copy_reports_progress_and_can_be_cancelled(self):
+        class Stream:
+            def __init__(self):
+                self.chunks = []
+
+            def write(self, chunk):
+                self.chunks.append(chunk)
+
+        with tempfile.NamedTemporaryFile(delete=False) as handle:
+            handle.write(b"abcdefghij")
+            name = handle.name
+        self.addCleanup(os.remove, name)
+
+        seen = []
+        stream = Stream()
+        export._copy_to_stream(
+            name,
+            stream,
+            chunk_size=4,
+            progress=lambda done, total: seen.append((done, total)),
+        )
+        self.assertEqual(seen[0], (0, 10))
+        self.assertEqual(seen[-1], (10, 10))
+        self.assertTrue(all(total == 10 for _, total in seen))
+
+        stream = Stream()
+        calls = []
+
+        def should_cancel():
+            calls.append(True)
+            return len(calls) > 1
+
+        with self.assertRaises(export.ExportCancelled):
+            export._copy_to_stream(
+                name, stream, chunk_size=4, should_cancel=should_cancel
+            )
+        self.assertEqual(stream.chunks, [b"abcd"])
+
 
 class PublishTest(ExportTestCase):
     def test_desktop_is_a_noop(self):
@@ -132,6 +170,60 @@ class PublishTest(ExportTestCase):
         self.assertEqual(display, "Movies/StreamingCommunity/Movie/Matrix/Matrix.mkv")
         self.assertTrue(os.path.isfile(target))
         self.assertFalse(os.path.exists(self.local))
+
+    def test_legacy_publish_reports_progress(self):
+        self._go_android(sdk=24)
+        public = os.path.join(self.home, "sdcard")
+        seen = []
+        with mock.patch.object(export, "_legacy_root", return_value=public):
+            export.publish_download(
+                self.local,
+                progress=lambda done, total: seen.append((done, total)),
+            )
+
+        self.assertEqual(seen[0], (0, 10))
+        self.assertEqual(seen[-1], (10, 10))
+
+    def test_cancelled_legacy_publish_keeps_the_private_copy(self):
+        self._go_android(sdk=24)
+        public = os.path.join(self.home, "sdcard")
+
+        with mock.patch.object(export, "_legacy_root", return_value=public):
+            with self.assertRaises(export.ExportCancelled):
+                export.publish_download(self.local, should_cancel=lambda: True)
+
+        self.assertTrue(os.path.exists(self.local))
+        target = os.path.join(
+            public, "Movies", "StreamingCommunity", "Movie", "Matrix", "Matrix.mkv"
+        )
+        self.assertFalse(os.path.exists(target))
+
+    def test_tree_publish_forwards_progress_and_cancel(self):
+        self._go_android(sdk=29)
+
+        def progress(done, total):
+            return None
+
+        def should_cancel():
+            return False
+
+        with mock.patch.object(
+            export, "export_tree_uri", return_value="content://tree"
+        ), mock.patch.object(
+            export, "_publish_tree", return_value=[]
+        ) as publish:
+            export.publish_download(
+                self.local, progress=progress, should_cancel=should_cancel
+            )
+
+        publish.assert_called_once_with(
+            self.local,
+            os.path.join("Movie", "Matrix"),
+            "Matrix.mkv",
+            "content://tree",
+            progress=progress,
+            should_cancel=should_cancel,
+        )
 
     def test_finish_marker_is_removed_with_the_private_copy(self):
         marker = os.path.join(self.folder, "Matrix.complete")

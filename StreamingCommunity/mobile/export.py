@@ -30,12 +30,24 @@ import logging
 import os
 import posixpath
 import shutil
+from typing import Callable
 
 logger = logging.getLogger(__name__)
+
+
+class ExportCancelled(Exception):
+    """Raised when the user cancels while the file is being copied out."""
+
+
+ProgressCallback = Callable[[int, int], None]
+CancelCallback = Callable[[], bool]
 
 PUBLIC_COLLECTION = "StreamingCommunity"
 VIDEO_ROOT = "Movies"
 AUDIO_ROOT = "Music"
+# MediaStore only accepts non-media files (PDF, EPUB, CBZ, ...) below
+# Documents/ or Download/.
+DOCUMENT_ROOT = "Documents"
 SIDECAR_EXTENSIONS = (".srt", ".vtt", ".ass")
 COPY_CHUNK = 1 << 20
 
@@ -47,6 +59,18 @@ _MIME_TYPES = {
     ".webm": "video/webm",
     ".ts": "video/mp2t",
     ".avi": "video/x-msvideo",
+    ".flv": "video/x-flv",
+    ".wmv": "video/x-ms-wmv",
+    ".3gp": "video/3gpp",
+    ".pdf": "application/pdf",
+    ".epub": "application/epub+zip",
+    ".cbz": "application/vnd.comicbook+zip",
+    ".cbr": "application/vnd.comicbook-rar",
+    ".mobi": "application/x-mobipocket-ebook",
+    ".azw3": "application/vnd.amazon.ebook",
+    ".fb2": "application/x-fictionbook+xml",
+    ".zip": "application/zip",
+    ".txt": "text/plain",
     ".m4a": "audio/mp4",
     ".mp3": "audio/mpeg",
     ".opus": "audio/opus",
@@ -132,9 +156,20 @@ def _clean_parts(rel_dir: str) -> list[str]:
     return parts
 
 
+def _collection_root(name: str) -> str:
+    """Return the top-level public directory that suits *name*."""
+    mime = _mime_type(name)
+    if mime.startswith("audio/"):
+        return AUDIO_ROOT
+    # Subtitles stay next to their video even though they are not video/*.
+    if mime.startswith("video/") or os.path.splitext(name)[1].lower() in SIDECAR_EXTENSIONS:
+        return VIDEO_ROOT
+    return DOCUMENT_ROOT
+
+
 def _public_dir(rel_dir: str, name: str) -> str:
     """Return the public ``RELATIVE_PATH`` for a download (POSIX separators)."""
-    root = AUDIO_ROOT if _mime_type(name).startswith("audio/") else VIDEO_ROOT
+    root = _collection_root(name)
     parts = _clean_parts(rel_dir)
     # The private tree already contains "Music/..." for audio; don't repeat it.
     if parts and parts[0].lower() == root.lower():
@@ -152,14 +187,69 @@ def _mime_type(name: str) -> str:
     return _MIME_TYPES.get(os.path.splitext(name)[1].lower(), "application/octet-stream")
 
 
-def _copy_to_stream(local_path: str, stream, chunk_size: int = COPY_CHUNK) -> None:
-    """Copy *local_path* into a Java ``OutputStream`` in bounded chunks."""
+def _copy_to_stream(
+    local_path: str,
+    stream,
+    chunk_size: int = COPY_CHUNK,
+    progress: ProgressCallback | None = None,
+    should_cancel: CancelCallback | None = None,
+) -> None:
+    """Copy *local_path* into a Java ``OutputStream`` in bounded chunks.
+
+    ``progress`` receives ``(written_bytes, total_bytes)``; ``should_cancel``
+    is polled between chunks so a multi-gigabyte copy can be aborted without
+    waiting for it to finish.
+    """
+    total = _file_size(local_path)
+    done = 0
+    if progress is not None:
+        progress(0, total)
     with open(local_path, "rb") as source:
         while True:
+            _raise_if_cancelled(should_cancel)
             chunk = source.read(chunk_size)
             if not chunk:
                 break
             stream.write(chunk)
+            done += len(chunk)
+            if progress is not None:
+                progress(done, total)
+
+
+def _copy_to_path(
+    local_path: str,
+    target_path: str,
+    chunk_size: int = COPY_CHUNK,
+    progress: ProgressCallback | None = None,
+    should_cancel: CancelCallback | None = None,
+) -> None:
+    """Copy *local_path* to a plain filesystem path with progress support."""
+    total = _file_size(local_path)
+    done = 0
+    if progress is not None:
+        progress(0, total)
+    with open(local_path, "rb") as source, open(target_path, "wb") as target:
+        while True:
+            _raise_if_cancelled(should_cancel)
+            chunk = source.read(chunk_size)
+            if not chunk:
+                break
+            target.write(chunk)
+            done += len(chunk)
+            if progress is not None:
+                progress(done, total)
+
+
+def _file_size(path: str) -> int:
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _raise_if_cancelled(should_cancel: CancelCallback | None) -> None:
+    if should_cancel is not None and should_cancel():
+        raise ExportCancelled("export cancelled by user")
 
 
 def _set_pending(values, pending: int) -> None:
@@ -171,7 +261,14 @@ def _set_pending(values, pending: int) -> None:
         pass
 
 
-def _insert_mediastore(local_path: str, rel_dir: str, name: str, collection) -> None:
+def _insert_mediastore(
+    local_path: str,
+    rel_dir: str,
+    name: str,
+    collection,
+    progress: ProgressCallback | None = None,
+    should_cancel: CancelCallback | None = None,
+) -> None:
     from jnius import autoclass  # type: ignore[import-not-found]
 
     activity = autoclass("org.kivy.android.PythonActivity").mActivity
@@ -193,7 +290,12 @@ def _insert_mediastore(local_path: str, rel_dir: str, name: str, collection) -> 
         if stream is None:
             raise RuntimeError("MediaStore returned no output stream")
         try:
-            _copy_to_stream(local_path, stream)
+            _copy_to_stream(
+                local_path,
+                stream,
+                progress=progress,
+                should_cancel=should_cancel,
+            )
         finally:
             try:
                 stream.flush()
@@ -211,14 +313,31 @@ def _insert_mediastore(local_path: str, rel_dir: str, name: str, collection) -> 
         raise
 
 
-def _publish_mediastore(local_path: str, rel_dir: str, name: str) -> None:
+def _publish_mediastore(
+    local_path: str,
+    rel_dir: str,
+    name: str,
+    progress: ProgressCallback | None = None,
+    should_cancel: CancelCallback | None = None,
+) -> None:
     from jnius import autoclass  # type: ignore[import-not-found]
 
-    if _mime_type(name).startswith("audio/"):
-        media = autoclass("android.provider.MediaStore$Audio$Media")
+    mime = _mime_type(name)
+    if mime.startswith("audio/"):
+        collection = autoclass("android.provider.MediaStore$Audio$Media").EXTERNAL_CONTENT_URI
+    elif mime.startswith("video/"):
+        collection = autoclass("android.provider.MediaStore$Video$Media").EXTERNAL_CONTENT_URI
     else:
-        media = autoclass("android.provider.MediaStore$Video$Media")
-    _insert_mediastore(local_path, rel_dir, name, media.EXTERNAL_CONTENT_URI)
+        # Manga/books: the Video collection rejects non video/* MIME types.
+        collection = autoclass("android.provider.MediaStore$Files").getContentUri("external")
+    _insert_mediastore(
+        local_path,
+        rel_dir,
+        name,
+        collection,
+        progress=progress,
+        should_cancel=should_cancel,
+    )
 
 
 def _publish_sidecars(local_path: str, rel_dir: str) -> list[str]:
@@ -257,14 +376,33 @@ def _legacy_root() -> str:
 
 
 def _publish_legacy(
-    local_path: str, rel_dir: str, name: str, root: str | None = None
+    local_path: str,
+    rel_dir: str,
+    name: str,
+    root: str | None = None,
+    progress: ProgressCallback | None = None,
+    should_cancel: CancelCallback | None = None,
 ) -> list[str]:
     root = root or _legacy_root()
     target_dir = os.path.join(
         root, *_public_dir(rel_dir, name).split(posixpath.sep)
     )
     os.makedirs(target_dir, exist_ok=True)
-    shutil.copy2(local_path, os.path.join(target_dir, name))
+    target = os.path.join(target_dir, name)
+    try:
+        _copy_to_path(
+            local_path,
+            target,
+            progress=progress,
+            should_cancel=should_cancel,
+        )
+    except Exception:
+        # Cancelled or failed: do not leave a truncated file in public storage.
+        try:
+            os.remove(target)
+        except OSError:
+            pass
+        raise
 
     published: list[str] = []
     stem = os.path.splitext(local_path)[0]
@@ -282,16 +420,28 @@ def _publish_legacy(
 
 
 def _publish_tree(
-    local_path: str, rel_dir: str, name: str, tree_uri: str
+    local_path: str,
+    rel_dir: str,
+    name: str,
+    tree_uri: str,
+    progress: ProgressCallback | None = None,
+    should_cancel: CancelCallback | None = None,
 ) -> list[str]:
     """Publish the video and its sidecars into the user-selected tree.
 
     Returns the sidecars that were published successfully.  Raises when the
-    video itself cannot be copied.
+    video itself cannot be copied or the copy is cancelled.
     """
     from StreamingCommunity.mobile import saf
 
-    saf.copy_into_tree(tree_uri, rel_dir, local_path, name)
+    saf.copy_into_tree(
+        tree_uri,
+        rel_dir,
+        local_path,
+        name,
+        progress=progress,
+        should_cancel=should_cancel,
+    )
 
     published: list[str] = []
     stem = os.path.splitext(local_path)[0]
@@ -344,12 +494,18 @@ def _remove_local(local_path: str, sidecars: list[str] | None = None) -> None:
         folder = os.path.dirname(folder)
 
 
-def publish_download(local_path: str, move: bool | None = None) -> str | None:
+def publish_download(
+    local_path: str,
+    move: bool | None = None,
+    progress: ProgressCallback | None = None,
+    should_cancel: CancelCallback | None = None,
+) -> str | None:
     """Move *local_path* into shared storage and return its display path.
 
-    Returns ``None`` when the export is disabled, not running on Android, the
-    file is outside the output directory, or the copy failed (in which case the
-    private file is left untouched).
+    ``progress`` and ``should_cancel`` let the UI follow and abort the copy;
+    cancellation raises :class:`ExportCancelled` and leaves the private file
+    untouched.  Returns ``None`` when the export is disabled, not running on
+    Android, the file is outside the output directory, or the copy failed.
     """
     if not _is_android():
         return None
@@ -369,7 +525,16 @@ def publish_download(local_path: str, move: bool | None = None) -> str | None:
     tree_uri = export_tree_uri()
     if tree_uri:
         try:
-            sidecars = _publish_tree(local_path, rel_dir, name, tree_uri)
+            sidecars = _publish_tree(
+                local_path,
+                rel_dir,
+                name,
+                tree_uri,
+                progress=progress,
+                should_cancel=should_cancel,
+            )
+        except ExportCancelled:
+            raise
         except Exception:
             # The folder may have been deleted or its permission revoked.
             # Keep the private copy and try the automatic export below.
@@ -386,10 +551,30 @@ def publish_download(local_path: str, move: bool | None = None) -> str | None:
 
     try:
         if _sdk_int() >= 29:
-            _publish_mediastore(local_path, rel_dir, name)
-            sidecars = _publish_sidecars(local_path, rel_dir)
+            _publish_mediastore(
+                local_path,
+                rel_dir,
+                name,
+                progress=progress,
+                should_cancel=should_cancel,
+            )
+            try:
+                sidecars = _publish_sidecars(local_path, rel_dir)
+            except Exception:
+                # The video is already published; subtitles are best effort
+                # and must not turn a successful export into a failure.
+                logger.warning("Could not publish sidecars", exc_info=True)
+                sidecars = []
         else:
-            sidecars = _publish_legacy(local_path, rel_dir, name)
+            sidecars = _publish_legacy(
+                local_path,
+                rel_dir,
+                name,
+                progress=progress,
+                should_cancel=should_cancel,
+            )
+    except ExportCancelled:
+        raise
     except Exception:
         logger.exception("Could not publish %s to shared storage", local_path)
         return None

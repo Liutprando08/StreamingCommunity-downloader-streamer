@@ -36,7 +36,9 @@ class DownloadTracker(metaclass=SingletonMeta):
         self.stop_events: dict[str, threading.Event] = {}
         self.active_processes: dict[str, list[Any]] = {}
         self.stale_timeout_seconds = 30 * 60
-        self._lock = threading.Lock()
+        # RLock: shutdown() holds the lock and calls request_stop(), which takes it
+        # again.  A plain Lock deadlocks there.
+        self._lock = threading.RLock()
         self._load_persisted_history()
 
     def _history_path(self):
@@ -45,7 +47,7 @@ class DownloadTracker(metaclass=SingletonMeta):
 
             base = config_manager.base_path or Path.home()
             return os.path.join(base, ".cache", "history.json")
-        except TypeError:
+        except (TypeError, ImportError, AttributeError):
             return os.path.join(os.getcwd(), ".cache", "history.json")
 
     def _load_persisted_history(self) -> None:
@@ -55,17 +57,22 @@ class DownloadTracker(metaclass=SingletonMeta):
                 with open(path, encoding="utf-8") as fh:
                     data = json.load(fh)
                 if isinstance(data, list):
-                    self.history = data[-50:]
-        except OSError as e:
+                    self.history = [item for item in data if isinstance(item, dict)][-50:]
+        except (OSError, ValueError) as e:
+            # A truncated/corrupt history file (e.g. the process was killed
+            # while writing) must not stop the app from starting.
             logger.error(f"error:{e}")
 
     def _persist_history_entry(self, entry: dict[str, Any]) -> None:
         try:
             path = self._history_path()
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump(self.history[-50:], fh, indent=2)
-        except OSError as e:
+            # Write-then-rename so a killed process never leaves a half file.
+            tmp_path = f"{path}.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as fh:
+                json.dump(self.history[-50:], fh, indent=2, default=str)
+            os.replace(tmp_path, path)
+        except (OSError, TypeError, ValueError) as e:
             logger.error(f"error:{e}")
 
     def start_download(
@@ -199,6 +206,36 @@ class DownloadTracker(metaclass=SingletonMeta):
                 self.downloads[download_id]["status"] = status
                 self.downloads[download_id]["last_update"] = time.time()
 
+    def update_export_progress(
+        self,
+        download_id: str,
+        progress: float,
+        size: str | None = None,
+    ):
+        """Report the shared-storage copy after the download itself finished.
+
+        The downloader closes its tracker entry as soon as the video is
+        complete, so the export phase updates the history entry instead.
+        """
+        with self._lock:
+            dl = self.downloads.get(download_id)
+            if dl is None:
+                for item in reversed(self.history):
+                    if item.get("id") == download_id:
+                        dl = item
+                        break
+            if dl is None:
+                return
+            try:
+                dl["progress"] = max(0.0, min(100.0, float(progress)))
+            except (TypeError, ValueError):
+                return
+            dl["status"] = "exporting"
+            dl["speed"] = ""
+            if size:
+                dl["size"] = size
+            dl["last_update"] = time.time()
+
     def request_stop(self, download_id: str):
         """Signal a download to stop and terminate its processes."""
         with self._lock:
@@ -269,7 +306,7 @@ class DownloadTracker(metaclass=SingletonMeta):
                 # allow final completion to overwrite that provisional state.
                 for item in reversed(self.history):
                     if item.get("id") == download_id:
-                        if item.get("status") != "timed_out":
+                        if item.get("status") not in ("timed_out", "exporting"):
                             # A later stage (e.g. the Android shared-storage
                             # export) may report the final public path after
                             # the downloader already closed the entry.
