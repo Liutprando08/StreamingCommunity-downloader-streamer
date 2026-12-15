@@ -43,7 +43,6 @@ SERVICES: dict[str, dict[str, str]] = {
     "zlibrary": {
         "label": "Z-Library",
         "module": "StreamingCommunity.services.zlibrary",
-        "requires_login": "1",
     },
 }
 

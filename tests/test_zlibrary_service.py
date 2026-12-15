@@ -40,6 +40,7 @@ def _book(**overrides) -> Book:
         "size": "2 MB",
         "description": "A desert planet.",
         "url": "https://z-lib.gd/book/123/abc",
+        "download_url": "https://z-lib.gd/dl/token123",
     }
     data.update(overrides)
     return Book(**data)
@@ -60,6 +61,7 @@ class TestBookMapping(unittest.TestCase):
         self.assertEqual(entry.size, "2 MB")
         self.assertEqual(entry.desc, "A desert planet.")
         self.assertEqual(entry.url, "https://z-lib.gd/book/123/abc")
+        self.assertEqual(entry._download_url, "https://z-lib.gd/dl/token123")
 
     def test_joins_multiple_authors(self):
         entry = book_to_entry(_book(authors=["Frank Herbert", "Brian Herbert"]))
@@ -176,10 +178,45 @@ class TestCredentialResolution(unittest.TestCase):
         saved = self.save_mock.call_args.args[0]
         self.assertEqual(saved.domain, "https://z-lib.gd")
 
-    def test_missing_credentials_raise_actionable_error(self):
-        with self.assertRaises(NotLoggedIn) as ctx:
-            self._run()
-        self.assertIn("Conf/login.json", str(ctx.exception))
+    def test_missing_credentials_returns_anonymous_client(self):
+        fake, client = self._run()
+        self.assertIs(client, fake)
+        self.assertFalse(client.is_logged_in)
+        self.assertEqual(fake.login_calls, [])
+        self.assertIn("non richiede un account", zclient.missing_credentials_message())
+
+    def test_failed_optional_login_falls_back_to_anonymous(self):
+        from StreamingCommunity.zlib_engine import LoginFailed
+
+        fake = _FakeClient()
+
+        def reject(email, password):
+            fake.login_calls.append((email, password))
+            raise LoginFailed("wrong password")
+
+        fake.login = reject
+        with mock.patch.object(zclient, "Client", return_value=fake), mock.patch.object(
+            zclient, "configured_domain", return_value=""
+        ), mock.patch.object(
+            zclient, "configured_proxy", return_value=""
+        ), mock.patch.object(
+            zclient, "configured_retries", return_value=3
+        ), mock.patch.object(
+            zclient,
+            "_login_value",
+            side_effect=lambda key: {
+                "email": "a@b.c",
+                "password": "pw",
+            }.get(key, ""),
+        ), mock.patch.object(
+            zclient, "load_session", side_effect=FileNotFoundError
+        ), mock.patch.object(zclient, "save_session") as save:
+            client = zclient.get_client()
+
+        self.assertIs(client, fake)
+        self.assertFalse(client.is_logged_in)
+        self.assertEqual(fake.login_calls, [("a@b.c", "pw")])
+        save.assert_not_called()
 
     def test_client_is_cached(self):
         fake, first = self._run(email="a@b.c", password="pw")
@@ -243,7 +280,7 @@ class TestDownloader(unittest.TestCase):
             mock.patch.object(dl.download_tracker, "complete_download"),
         ]
 
-    def test_builds_eapi_url_and_returns_path(self):
+    def test_uses_anonymous_download_url_and_returns_path(self):
         entry = book_to_entry(_book())
 
         class _Client:
@@ -269,11 +306,65 @@ class TestDownloader(unittest.TestCase):
             fake.calls,
             [
                 (
-                    "https://z-lib.gd/eapi/book/123/abc/file",
+                    "https://z-lib.gd/dl/token123",
                     "/tmp/books/Frank Herbert",
                 )
             ],
         )
+
+    def test_download_url_rebases_to_active_mirror(self):
+        entry = book_to_entry(_book())
+
+        class _Client:
+            domain = "https://z-lib.gl"
+
+            def __init__(self):
+                self.calls = []
+
+            def download(self, url, folder, progress=None, cancel_event=None):
+                self.calls.append((url, folder))
+                return DownloadResult(file_path="/tmp/books/Dune.epub", size=42)
+
+        fake = _Client()
+        patchers = self._patches(fake)
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        dl.download_book(entry)
+        self.assertEqual(fake.calls[0][0], "https://z-lib.gl/dl/token123")
+
+    def test_missing_private_url_fetches_book_details(self):
+        entry = book_to_entry(_book(download_url=""))
+        self.assertFalse(getattr(entry, "_download_url"))
+
+        class _Client:
+            domain = "https://z-lib.gd"
+
+            def __init__(self):
+                self.api_calls = []
+                self.fetched = []
+                self.calls = []
+
+            def fetch_book(self, ref):
+                self.fetched.append(ref)
+                from StreamingCommunity.zlib_engine import Book
+
+                return Book(download_url="https://z-lib.gd/dl/fresh")
+
+            def download(self, url, folder, progress=None, cancel_event=None):
+                self.calls.append((url, folder))
+                return DownloadResult(file_path="/tmp/books/Dune.epub", size=42)
+
+        fake = _Client()
+        patchers = self._patches(fake)
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        dl.download_book(entry)
+        self.assertEqual(fake.fetched, ["123:abc"])
+        self.assertEqual(fake.calls[0][0], "https://z-lib.gd/dl/fresh")
 
     def test_cancel_event_comes_from_the_tracker(self):
         entry = book_to_entry(_book())
@@ -416,6 +507,38 @@ class TestMirrorFallback(unittest.TestCase):
             seen.append(client.domain)
             if client.domain == "https://blocked.sk":
                 raise BotProtection("HTTP 513")
+            return "ok"
+
+        with mock.patch.object(
+            zclient, "get_client", return_value=fake
+        ), mock.patch.object(
+            zclient, "find_working_domain", return_value="https://good.gl"
+        ):
+            self.assertEqual(zclient.run_with_mirror_retry(call), "ok")
+
+        self.assertEqual(seen, ["https://blocked.sk", "https://good.gl"])
+        self.assertEqual(fake.domains, ["https://good.gl"])
+
+    def test_retry_switches_mirror_on_redirect_loop(self):
+        from StreamingCommunity.zlib_engine import RedirectLoop
+
+        class _Client:
+            domain = "https://blocked.sk"
+
+            def __init__(self):
+                self.domains = []
+
+            def set_domain(self, domain):
+                self.domains.append(domain)
+                self.domain = domain
+
+        fake = _Client()
+        seen = []
+
+        def call(client):
+            seen.append(client.domain)
+            if client.domain == "https://blocked.sk":
+                raise RedirectLoop("307 loop")
             return "ok"
 
         with mock.patch.object(

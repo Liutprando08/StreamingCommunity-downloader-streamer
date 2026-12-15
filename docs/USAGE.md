@@ -46,7 +46,8 @@ python -m StreamingCommunity --site torrent --search "interstellar"
 ```
 
 ## Books (Z-Library)
-Z-Library search and downloads require an account. Add it to `Conf/login.json`:
+Z-Library searches and downloads work without an account. Account credentials
+are optional: add them to `Conf/login.json` only if you want account features:
 
 ```json
 {

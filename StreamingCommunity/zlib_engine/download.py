@@ -19,7 +19,14 @@ from typing import Callable
 
 from .client import Client, check_cancelled, is_retryable_status
 from .constants import DEFAULT_USER_AGENT
-from .errors import Cancelled, DownloadFailed, TransportError
+from .errors import (
+    BotProtectionError,
+    Cancelled,
+    ChallengeFailed,
+    DownloadFailed,
+    TransportError,
+)
+from .http_util import is_challenge_page, is_diamwall_status, is_html_body
 from .model import DownloadResult
 from .text import is_bidi_control, strip_control
 
@@ -93,42 +100,81 @@ def _open_download(client: Client, raw_url: str, cancel_event: threading.Event |
         "Referer": client.domain + "/",
         "Accept-Encoding": "identity",
     }
-    if _sends_credentials(client, raw_url):
-        cookies = client.cookies()
-        if cookies:
-            headers["Cookie"] = "; ".join(f"{name}={value}" for name, value in cookies.items())
 
     last_error: BaseException | None = None
     delay = download_retry_base
     attempts = max(client._download_retries, 0)
-    for attempt in range(attempts + 1):
-        if attempt:
-            _sleep(delay, cancel_event)
-            delay *= 2
+    transient = 0
+    challenges_solved = 0
+    while True:
         check_cancelled(cancel_event)
         try:
-            status, _headers, response, _url = client._open_stream(
+            status, response_headers, response, url = client._open_stream(
                 "GET", raw_url, None, headers, timeout=download_stall_timeout
             )
         except TransportError as exc:
             last_error = exc
+            if transient >= attempts:
+                raise
+            _sleep(delay, cancel_event)
+            delay *= 2
+            transient += 1
             continue
-        if is_retryable_status(int(status or 0)):
+        status = int(status or 0)
+
+        if status == 503 and _is_html(response_headers):
+            try:
+                body = response.read(64 * 1024)
+            except (OSError, TimeoutError):
+                body = b""
+            finally:
+                response.close()
+            text = body.decode("utf-8", errors="replace")
+            if is_challenge_page(text):
+                if challenges_solved >= 1:
+                    raise ChallengeFailed(
+                        "zlibrary: download challenge failed after one retry"
+                    )
+                from .challenge import solve_challenge
+
+                cookies = solve_challenge(text, cancel_event=cancel_event)
+                client._set_domain_cookies(cookies)
+                challenges_solved += 1
+                continue
+            # A plain 503 body is handled as a transient gateway failure.
+            last_error = DownloadFailed(
+                f"zlibrary: download failed: HTTP {status}"
+            )
+            if transient >= attempts:
+                raise last_error
+            _sleep(delay, cancel_event)
+            delay *= 2
+            transient += 1
+            continue
+
+        if is_diamwall_status(status):
+            response.close()
+            raise BotProtectionError(status, url)
+        if is_retryable_status(status):
             last_error = DownloadFailed(f"zlibrary: download failed: HTTP {status}")
             _drain(response)
+            if transient >= attempts:
+                raise last_error
+            _sleep(delay, cancel_event)
+            delay *= 2
+            transient += 1
             continue
         return response
-    assert last_error is not None
-    raise last_error
 
 
-def _sends_credentials(client: Client, raw_url: str) -> bool:
+def _is_html(headers) -> bool:
+    if headers is None:
+        return True
     try:
-        target = urllib.parse.urlsplit(raw_url)
-        base = urllib.parse.urlsplit(client.domain)
-    except ValueError:
-        return False
-    return target.scheme == base.scheme and target.netloc.lower() == base.netloc.lower()
+        content_type = headers.get("Content-Type", "")
+    except AttributeError:
+        content_type = ""
+    return is_html_body(content_type)
 
 
 def _drain(response) -> None:

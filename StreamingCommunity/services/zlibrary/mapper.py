@@ -1,9 +1,10 @@
 # 19.11.26 - Map engine ``Book`` objects onto the shared ``Entries`` shape.
 #
 # The TUI and the CLI both consume ``Entries``, so everything a screen may
-# render has to live on it as a plain attribute. Only two extras are added
-# (``authors`` and ``extension``): the downloader rebuilds the EAPI URL from
-# ``id`` ("<book id>:<hash>"), so no internal URLs leak into the UI.
+# render has to live on it as a plain attribute. Only two public extras are
+# added (``authors`` and ``extension``); the anonymous download URL from EAPI
+# is kept in a private ``_download_url`` attribute so it does not appear in
+# the detail card, while the downloader can still reuse it when present.
 
 from __future__ import annotations
 
@@ -50,6 +51,7 @@ def book_to_entry(book: Book) -> Entries | None:
         provider_language=book.language,
         authors=_author_line(book),
         extension=book.extension,
+        _download_url=book.download_url,
     )
 
 

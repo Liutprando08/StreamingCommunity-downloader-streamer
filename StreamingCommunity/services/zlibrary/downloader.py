@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+import urllib.parse
 
 # Engine
 from StreamingCommunity.zlib_engine import (
@@ -101,8 +102,45 @@ def book_output_dir(entry) -> str:
     return folder
 
 
-def book_download_url(entry, domain: str) -> str:
-    """Rebuild the EAPI file endpoint from the ``<id>:<hash>`` handle."""
+def _rebase_download_url(raw_url: str, domain: str) -> str:
+    """Keep mirror-local paths (``/dl/...``) on the active client mirror."""
+    raw_url = (raw_url or "").strip()
+    if not raw_url:
+        return ""
+    domain = domain.rstrip("/")
+    if raw_url.startswith("/"):
+        return domain + raw_url
+    try:
+        parts = urllib.parse.urlsplit(raw_url)
+    except ValueError:
+        return raw_url
+    if parts.scheme in {"http", "https"} and (
+        parts.path.startswith("/dl/") or parts.path.startswith("/eapi/book/")
+    ):
+        suffix = parts.path
+        if parts.query:
+            suffix += "?" + parts.query
+        return domain + suffix
+    return raw_url
+
+
+def book_download_url(entry, domain: str, client=None) -> str:
+    """Resolve the download URL for *entry*.
+
+    Search/book detail payloads carry EAPI's anonymous ``dl`` link, which works
+    without an account. Older payloads (e.g. from the Android bridge, which
+    omits private attributes) fetch the book details once to obtain it; only
+    when no ``dl`` link exists do we fall back to the legacy EAPI file route.
+    """
+    raw = str(getattr(entry, "_download_url", "") or "")
+    if not raw and client is not None:
+        book_id, book_hash = split_book_key(getattr(entry, "id", ""))
+        if book_id and book_hash:
+            book = client.fetch_book(f"{book_id}:{book_hash}")
+            if book is not None and getattr(book, "download_url", ""):
+                raw = str(book.download_url)
+    if raw:
+        return _rebase_download_url(raw, domain)
     book_id, book_hash = split_book_key(getattr(entry, "id", ""))
     if not (book_id and book_hash):
         raise DownloadFailed(
@@ -112,7 +150,7 @@ def book_download_url(entry, domain: str) -> str:
 
 
 def _run(client, entry, folder: str, reporter: BookDownloadReporter, cancel_event):
-    url = book_download_url(entry, client.domain)
+    url = book_download_url(entry, client.domain, client)
     return client.download(
         url, folder, progress=reporter.progress, cancel_event=cancel_event
     )

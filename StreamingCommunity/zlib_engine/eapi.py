@@ -17,10 +17,12 @@ from .constants import (
     EAPI_SEARCH_PATH,
 )
 from .errors import (
+    BotProtection,
     DownloadFailed,
     HTTPStatusError,
     LoginFailed,
     ParseFailed,
+    RedirectLoop,
     SessionExpired,
     ZlibError,
     is_eapi_envelope,
@@ -134,6 +136,8 @@ def login_eapi(client: Client, email: str, password: str) -> None:
             EAPI_LOGIN_PATH,
             [("email", email), ("password", password)],
         )
+    except (BotProtection, RedirectLoop):
+        raise
     except ZlibError as exc:
         raise LoginFailed(f"zlibrary: login failed: {exc}") from exc
 
@@ -392,7 +396,13 @@ def map_eapi_book(client: Client, item: dict[str, Any]) -> Book:
     if book.pages == "0":
         book.pages = ""
 
-    if book_id and book.hash:
+    # EAPI returns ``dl`` (usually ``/dl/<token>``) which is the anonymous
+    # download route; the ``/eapi/book/<id>/<hash>/file`` endpoint requires a
+    # logged-in account.  Prefer ``dl`` and keep the old endpoint as fallback.
+    direct_download = _string(item.get("dl"))
+    if direct_download:
+        book.download_url = absolutize_url(client.domain, direct_download)
+    elif book_id and book.hash:
         book.download_url = (
             client.domain
             + "/eapi/book/"
@@ -402,7 +412,7 @@ def map_eapi_book(client: Client, item: dict[str, Any]) -> Book:
             + "/file"
         )
     else:
-        book.download_url = absolutize_url(client.domain, _string(item.get("dl")))
+        book.download_url = ""
 
     author = _string(item.get("author"))
     if author:

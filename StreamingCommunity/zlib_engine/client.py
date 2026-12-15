@@ -259,20 +259,22 @@ class Client:
         self._sync_cookies_to_jar()
 
     def _sync_cookies_to_jar(self) -> None:
+        with self._cookies_lock:
+            snapshot = dict(self._cookies)
+        self._set_domain_cookies(snapshot)
+
+    def _set_domain_cookies(self, cookies: Mapping[str, str]) -> None:
+        """Store transport cookies for the current domain's host in the jar."""
         parts = urllib.parse.urlsplit(self._domain)
         if not parts.hostname:
             return
         secure = parts.scheme == "https"
-        with self._cookies_lock:
-            snapshot = dict(self._cookies)
-        cookies = [
-            _make_cookie(name, value, parts.hostname, secure)
-            for name, value in snapshot.items()
-            if name
-        ]
         # http.cookiejar has no bulk setter; set_cookie is the public API.
-        for cookie in cookies:
-            self._jar.set_cookie(cookie)
+        for name, value in cookies.items():
+            if name:
+                self._jar.set_cookie(
+                    _make_cookie(name, value, parts.hostname, secure)
+                )
 
     def cookies(self) -> dict[str, str]:
         with self._cookies_lock:
@@ -298,8 +300,7 @@ class Client:
         count: int = 10,
         options: SearchOptions | None = None,
     ) -> SearchResult:
-        if not self.is_logged_in:
-            raise NotLoggedIn("zlibrary: not logged in, call login first")
+        # EAPI search is anonymous; an account only unlocks account features.
         if not query:
             raise EmptyQuery("zlibrary: search query is empty")
         count = 10 if count <= 0 else min(count, 50)
@@ -316,8 +317,6 @@ class Client:
         count: int = 10,
         options: FullTextSearchOptions | None = None,
     ) -> SearchResult:
-        if not self.is_logged_in:
-            raise NotLoggedIn("zlibrary: not logged in, call login first")
         if not query:
             raise EmptyQuery("zlibrary: search query is empty")
         if options is not None and options.phrase and len(query.split()) < 2:
@@ -327,8 +326,6 @@ class Client:
         )
 
     def fetch_book(self, ref: str) -> Book:
-        if not self.is_logged_in:
-            raise NotLoggedIn("zlibrary: not logged in, call login first")
         if not ref:
             raise NoID("zlibrary: no book ID provided")
         from .eapi import fetch_book_eapi
@@ -407,8 +404,6 @@ class Client:
         *,
         cancel_event: threading.Event | None = None,
     ) -> DownloadResult:
-        if not self.is_logged_in:
-            raise NotLoggedIn("zlibrary: not logged in, call login first")
         from .download import download
 
         return download(self, download_url, dest_dir, progress, cancel_event=cancel_event)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from email.message import Message
 
-CHALLENGE_RE = re.compile(r"'([0-9A-Fa-f]{40})','c_token=")
+CHALLENGE_RE = re.compile(r"['\"]([0-9A-Fa-f]{40})['\"]\s*,\s*['\"]c_token=")
 DIAMWALL_TITLE_RE = re.compile(r"<title[^>]*>[^<]*diamwall[^<]*</title>", re.IGNORECASE | re.DOTALL)
 
 

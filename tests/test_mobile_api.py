@@ -94,7 +94,7 @@ class TestMobileApi(unittest.TestCase):
         self.assertEqual(services["mangaworld"]["episodes"], "Capitoli")
         self.assertEqual(services["zlibrary"]["category"], "Books")
         self.assertFalse(services["zlibrary"]["supports_seasons"])
-        self.assertTrue(services["zlibrary"]["requires_login"])
+        self.assertFalse(services["zlibrary"]["requires_login"])
 
     def test_entry_roundtrip(self):
         payload = {

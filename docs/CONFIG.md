@@ -173,10 +173,16 @@ All configuration lives in `Conf/`. See `Conf/README.md` for a quick overview. Y
   }
 }
 ```
-Z-Library credentials are resolved in this order: `remix_userid`/`remix_userkey`
-cookies, then the engine session cached in `~/.config/zlib/session.json`
-(mode 0600), then `email`/`password` (a successful login is cached there).
-Search and downloads require a logged-in account.
+Z-Library works without an account: anonymous search, book details and
+downloads use EAPI's `dl` route and solve the download page's proof-of-work
+challenge automatically. Optional credentials are resolved in this order:
+`remix_userid`/`remix_userkey` cookies, then the engine session cached in
+`~/.config/zlib/session.json` (mode 0600), then `email`/`password` (a successful
+login is cached there). A failed or missing optional login does not block
+anonymous search or downloads; `login.json` credentials are only needed for
+account features such as quotas/history. If the configured mirror is blocked
+by DiamWall (including self-redirect loops), the service probes known mirrors
+and retries on a working one.
 
 ## `domains.json`
 Maps sites to their base URL. Downloaded if missing/empty. StreamingCommunity/AnimeWorld/AnimeUnity re-checked before first search when enabled. Trackers may use `mirrors`.

@@ -125,13 +125,58 @@ class LoginAndSearchTests(unittest.TestCase):
             self.assertEqual(book.rating, "4.5")
             self.assertEqual(book.quality, "5")
 
-    def test_search_requires_login_and_query(self) -> None:
+    def test_search_is_anonymous_and_query_is_required(self) -> None:
+        seen = []
+        with server(search_app(seen)) as srv:
+            client = Client(domain=srv.url)
+            result = client.search("dune")
+            self.assertEqual(result.books[0].name, "Dune")
+            self.assertEqual(seen[-1].path, "/eapi/book/search")
+            self.assertEqual(seen[-1].header("remix-userid"), "")
         client = Client(domain="http://127.0.0.1:1")
-        with self.assertRaises(NotLoggedIn):
-            client.search("dune")
-        client.set_cookies({"remix_userid": "1", "remix_userkey": "k"})
         with self.assertRaises(EmptyQuery):
             client.search("")
+
+    def test_search_prefers_anonymous_dl_link(self) -> None:
+        def app(request):
+            return json_reply(
+                {
+                    "success": 1,
+                    "books": [
+                        {
+                            "id": "42",
+                            "hash": "abc",
+                            "title": "Dune",
+                            "dl": "/dl/gDJGJz5L3r",
+                        }
+                    ],
+                }
+            )
+
+        with server(app) as srv:
+            result = Client(domain=srv.url).search("dune")
+            self.assertEqual(
+                result.books[0].download_url,
+                srv.url + "/dl/gDJGJz5L3r",
+            )
+
+    def test_fetch_book_is_anonymous(self) -> None:
+        seen = []
+
+        def app(request):
+            seen.append(request)
+            return json_reply(
+                {
+                    "success": 1,
+                    "book": {"id": "42", "hash": "abc", "title": "Dune", "dl": "/dl/x"},
+                }
+            )
+
+        with server(app) as srv:
+            book = Client(domain=srv.url).fetch_book("42:abc")
+            self.assertEqual(book.name, "Dune")
+            self.assertEqual(book.download_url, srv.url + "/dl/x")
+            self.assertEqual(seen[-1].header("remix-userkey"), "")
 
     def test_login_failure_reports_server_message(self) -> None:
         with server(lambda request: json_reply({"success": 0, "error": "wrong password"})) as srv:
@@ -203,7 +248,7 @@ class LoginAndSearchTests(unittest.TestCase):
             self.assertEqual(seen[-1].path, "/eapi/book/42/abc")
             self.assertEqual(book.id, "42")
             self.assertEqual(book.hash, "abc")
-            self.assertEqual(book.download_url, srv.url + "/eapi/book/42/abc/file")
+            self.assertEqual(book.download_url, srv.url + "/dl/1")
 
     def test_fetch_book_rejects_bad_reference(self) -> None:
         client = Client(domain="http://127.0.0.1:1")

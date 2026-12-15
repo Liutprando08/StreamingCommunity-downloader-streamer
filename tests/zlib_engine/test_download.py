@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import tempfile
 import unittest
@@ -117,11 +118,61 @@ class DownloadTests(unittest.TestCase):
                 client.download(srv.url + "/book.epub", directory)
             self.assertEqual(state["count"], 3)
 
-    def test_download_requires_login(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            client = Client(domain="http://127.0.0.1:1")
-            with self.assertRaises(Exception):
-                client.download("http://127.0.0.1:1/book.epub", directory)
+    def test_download_works_without_login(self) -> None:
+        requests = []
+        with tempfile.TemporaryDirectory() as directory, server(
+            self._app(requests)
+        ) as srv:
+            client = Client(domain=srv.url)
+            result = client.download(srv.url + "/files/book.epub", directory)
+            self.assertEqual(result.size, len(BOOK))
+            self.assertFalse(client.is_logged_in)
+            self.assertEqual(requests[0].header("remix-userkey"), "")
+
+    def test_download_solves_anonymous_challenge(self) -> None:
+        token = "0" + "A" * 39
+        digest = hashlib.sha1((token + "0").encode("ascii")).digest()
+        target0 = digest[0]
+        target1 = digest[1]
+        challenge = (
+            "<html><head><title>Checking your browser ...</title></head><body>"
+            "<script>const a0_0x2a54=['" + token + "','c_token=','array'];"
+            "let c=a0_0x4457('0x2');let i=0x0;let n1=parseInt('0x'+c[0x0]);"
+            "while(!![]){let s=s1[a0_0x4457('0x1')](c+i);"
+            f"if((s[n1]==={hex(target0)})&&(s[n1+0x1]==={hex(target1)})){{"
+            "document['cookie']=a0_0x4457('0x0')+c+i+'; path=/';"
+            "window.location.reload();break;}i++;}}</script></body></html>"
+        )
+        requests = []
+
+        def app(request):
+            requests.append(request)
+            cookie = request.header("cookie")
+            if f"c_token={token}0" not in cookie or "c_time=" not in cookie:
+                return Reply(
+                    status=503,
+                    body=challenge,
+                    headers={
+                        "Content-Type": "text/html; charset=utf-8",
+                        "Set-Cookie": "bsrv=test; path=/",
+                    },
+                )
+            return Reply(
+                body=BOOK,
+                headers={
+                    "Content-Type": "application/epub+zip",
+                    "Content-Disposition": 'attachment; filename="book.epub"',
+                },
+            )
+
+        with tempfile.TemporaryDirectory() as directory, server(app) as srv:
+            client = Client(domain=srv.url)
+            result = client.download(srv.url + "/dl/token", directory)
+            self.assertEqual(result.size, len(BOOK))
+            self.assertEqual(len(requests), 2)
+            self.assertIn("bsrv=test", requests[1].header("cookie"))
+            self.assertIn(f"c_token={token}0", requests[1].header("cookie"))
+            self.assertNotIn("remix-userkey", requests[1].headers)
 
     def test_sanitize_filename(self) -> None:
         cases = {

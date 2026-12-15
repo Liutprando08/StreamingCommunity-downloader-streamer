@@ -1,9 +1,11 @@
 # 19.11.26 - Z-Library: book catalog backed by the vendored zlib engine.
 #
-# Search and downloads require a Z-Library account (see Conf/login.json →
-# "zlibrary"). Results are plain ``Entries`` with ``type="book"`` so the CLI
-# picker and the TUI both render them without special cases; the downloader
-# resolves the EAPI file endpoint from ``entry.id`` ("<id>:<hash>").
+# Anonymous search, book details and downloads work without an account (an
+# optional account in Conf/login.json only unlocks account features). Results
+# are plain ``Entries`` with ``type="book"`` so the CLI picker and the TUI both
+# render them without special cases; the downloader resolves the anonymous
+# ``/dl/<token>`` route carried by EAPI and falls back to the EAPI file
+# endpoint from ``entry.id`` ("<id>:<hash>") when needed.
 
 from __future__ import annotations
 

@@ -18,8 +18,10 @@ from StreamingCommunity.zlib_engine import (
     Client,
     Extension,
     Language,
+    LoginFailed,
     NoDomain,
     NotLoggedIn,
+    RedirectLoop,
     Session,
     SessionExpired,
     TransportError,
@@ -53,9 +55,10 @@ _resolved_domain = ""
 T = TypeVar("T")
 
 _MISSING_CREDENTIALS = (
-    "Z-Library richiede un account. Compila Conf/login.json nella sezione "
-    '"zlibrary" con "email" e "password" (oppure "remix_userid" e '
-    '"remix_userkey" gia validi) e riprova.'
+    "Z-Library non richiede un account per cercare o scaricare: il download "
+    "anonimo funziona senza configurare Conf/login.json. Puoi comunque "
+    "inserire credenziali o cookie remix nella sezione \"zlibrary\" per usare "
+    "le funzioni dell'account."
 )
 
 
@@ -251,7 +254,7 @@ def run_with_mirror_retry(call: Callable[[Client], T]) -> T:
     client = get_client()
     try:
         return call(client)
-    except (BotProtection, NoDomain, TransportError) as error:
+    except (BotProtection, NoDomain, TransportError, RedirectLoop) as error:
         logger.warning("zlibrary: %s; probing another mirror", error)
         _switch_mirror(client, exclude={client.domain})
         return call(client)
@@ -269,7 +272,7 @@ def _build_client() -> Client:
 
 
 def _ensure_login(client: Client) -> None:
-    """Resolve an authenticated client: cookies → session file → password."""
+    """Apply configured credentials when present; anonymous use is valid."""
     if client.is_logged_in:
         return
 
@@ -287,11 +290,17 @@ def _ensure_login(client: Client) -> None:
         return
 
     if email and password:
-        client.login(email, password)
+        try:
+            client.login(email, password)
+        except LoginFailed as error:
+            # Search/book details/downloads work anonymously, so a rejected
+            # optional account login must not block the service.
+            logger.warning(
+                "zlibrary: optional account login failed (%s); continuing without account",
+                error,
+            )
+            return
         _persist_session(client)
-        return
-
-    raise NotLoggedIn(_MISSING_CREDENTIALS)
 
 
 def get_client(*, force_new: bool = False) -> Client:
@@ -305,7 +314,7 @@ def get_client(*, force_new: bool = False) -> Client:
             _client_key = key
         try:
             _ensure_login(_client)
-        except BotProtection as error:
+        except (BotProtection, RedirectLoop) as error:
             # Login itself can land on an anti-bot interstitial. Cookies and
             # credentials are mirror-independent, so retry on another host.
             logger.warning(
