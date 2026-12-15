@@ -95,7 +95,7 @@ from StreamingCommunity.mobile import bootstrap
 
 PATHS = bootstrap.prepare()
 
-from StreamingCommunity.mobile import api  # noqa: E402  (import order matters)
+from StreamingCommunity.mobile import api, settings  # noqa: E402  (import order matters)
 
 api.configure()
 
@@ -508,6 +508,25 @@ class Icon(Widget):
                 cx + s * 0.33, cy + s * 0.24,
                 cx + s * 0.14, cy + s * 0.13,
             ]
+        elif kind == "settings":
+            # Two horizontal sliders with round knobs.
+            top_y = cy + s * 0.16
+            bottom_y = cy - s * 0.16
+            self._l1.points = [
+                cx - s * 0.34, top_y, cx + s * 0.34, top_y,
+            ]
+            self._l2.points = [
+                cx - s * 0.34, bottom_y, cx + s * 0.34, bottom_y,
+            ]
+            knob_radius = s * 0.075
+            self._l3.circle = (
+                cx + s * 0.14, top_y, knob_radius, 0, 360, 24,
+            )
+            knob_x = cx - s * 0.16
+            self._ellipse.pos = (
+                knob_x - knob_radius, bottom_y - knob_radius,
+            )
+            self._ellipse.size = (knob_radius * 2, knob_radius * 2)
         elif kind == "tv":
             self._l1.rounded_rectangle = (
                 x + s * 0.12, y + s * 0.24,
@@ -1544,6 +1563,351 @@ class DestinationPopup(Popup):
         self.path_label.text = _destination_hint()
 
 
+class SettingTextField(BoxLayout):
+    """Labelled text input for one configuration value."""
+
+    def __init__(self, label: str, value: object, *,
+                 secret: bool = False, **kwargs):
+        kwargs.setdefault("orientation", "vertical")
+        kwargs.setdefault("size_hint_y", None)
+        kwargs.setdefault("height", dp(66))
+        kwargs.setdefault("spacing", dp(4))
+        super().__init__(**kwargs)
+
+        caption = Label(
+            text=label,
+            color=_MUTED,
+            font_size="10.5sp",
+            bold=True,
+            halign="left",
+            valign="middle",
+            size_hint_y=None,
+            height=dp(16),
+        )
+        self.add_widget(_fit_text(caption))
+        self.input = ThemedTextInput(
+            text=str(value if value is not None else ""),
+            multiline=False,
+            write_tab=False,
+            password=secret,
+            font_size="13sp",
+            size_hint_y=None,
+            height=dp(44),
+            padding=[dp(12), dp(10)],
+        )
+        self.add_widget(self.input)
+
+    @property
+    def value(self) -> str:
+        return self.input.text
+
+
+class SettingBoolField(BoxLayout):
+    """Label + Sì/No toggle for a boolean configuration value."""
+
+    def __init__(self, label: str, value: bool = False, **kwargs):
+        kwargs.setdefault("orientation", "horizontal")
+        kwargs.setdefault("size_hint_y", None)
+        kwargs.setdefault("height", dp(48))
+        kwargs.setdefault("spacing", dp(10))
+        super().__init__(**kwargs)
+        self.value = bool(value)
+
+        self._label = Label(
+            text=label,
+            color=_GHOST_TEXT,
+            font_size="12.5sp",
+            halign="left",
+            valign="middle",
+        )
+        self.add_widget(_fit_text(self._label))
+        self._toggle = ChipButton(text="Sì" if self.value else "No")
+        self._toggle.selected = self.value
+        self._toggle.bind(on_release=self._on_toggle)
+        self.add_widget(self._toggle)
+
+    def _on_toggle(self, *_args):
+        self.value = not self.value
+        self._toggle.text = "Sì" if self.value else "No"
+        self._toggle.selected = self.value
+
+
+class SettingsPopup(Popup):
+    """Edit the common Conf options or any Conf/*.json file as raw JSON."""
+
+    def __init__(self, root_widget, **kwargs):
+        kwargs.setdefault("title", "")
+        super().__init__(
+            size_hint=(None, None),
+            width=min(dp(480), Window.width * 0.94),
+            height=min(dp(680), max(dp(420), Window.height * 0.92)),
+            auto_dismiss=True,
+            separator_height=0,
+            background_color=(0, 0, 0, 0),
+            **kwargs,
+        )
+        self._root = root_widget
+        self._tabs = (
+            *settings.SETTINGS_TABS,
+            {"id": "json", "label": "JSON", "fields": ()},
+        )
+        self._tab_ids = {tab["id"] for tab in self._tabs}
+        self._active_tab = self._tabs[0]["id"]
+        self._field_widgets: list[tuple[dict, object]] = []
+        self._raw_input: ThemedTextInput | None = None
+        self._raw_file = settings.CONF_FILE_NAMES[0]
+        self._raw_chips: list[ChipButton] = []
+
+        card = Card(
+            orientation="vertical",
+            bg=_SURFACE_SOLID,
+            radius=dp(20),
+            padding=[dp(16), dp(14), dp(16), dp(14)],
+            spacing=dp(8),
+        )
+
+        header = BoxLayout(size_hint_y=None, height=dp(32), spacing=dp(8))
+        header.add_widget(
+            Icon("settings", color=_ACCENT, size=(dp(20), dp(20)))
+        )
+        title = Label(
+            text="Impostazioni",
+            bold=True,
+            color=_TEXT,
+            font_size="15sp",
+            halign="left",
+            valign="middle",
+        )
+        header.add_widget(_fit_text(title))
+        close_button = IconButton(
+            "close", variant="ghost", size=(dp(32), dp(32)),
+            icon_size=dp(14), radius=dp(10),
+        )
+        close_button.bind(on_release=lambda *_: self.dismiss())
+        header.add_widget(close_button)
+        card.add_widget(header)
+
+        tabs_scroll = ScrollView(
+            size_hint_y=None,
+            height=dp(34),
+            do_scroll_y=False,
+            do_scroll_x=True,
+            bar_width=0,
+        )
+        self.tab_row = BoxLayout(
+            orientation="horizontal",
+            size_hint=(None, None),
+            height=dp(34),
+            spacing=dp(7),
+        )
+        self.tab_row.bind(minimum_width=self.tab_row.setter("width"))
+        for tab in self._tabs:
+            chip = ChipButton(text=tab["label"])
+            chip.tab_id = tab["id"]
+            chip.bind(
+                on_release=lambda btn: self._select_tab(btn.tab_id)
+            )
+            self.tab_row.add_widget(chip)
+        tabs_scroll.add_widget(self.tab_row)
+        card.add_widget(tabs_scroll)
+
+        self.body = BoxLayout(
+            orientation="vertical",
+            size_hint_y=1,
+            spacing=dp(6),
+        )
+        card.add_widget(self.body)
+
+        self.message = Label(
+            text="",
+            color=_MUTED,
+            font_size="10sp",
+            halign="left",
+            valign="middle",
+            max_lines=1,
+            shorten=True,
+            shorten_from="right",
+            size_hint_y=None,
+            height=dp(18),
+        )
+        card.add_widget(_fit_text(self.message))
+
+        actions = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(8))
+        close = RoundedButton(
+            text="Chiudi",
+            variant="secondary",
+            font_size="12sp",
+        )
+        close.bind(on_release=lambda *_: self.dismiss())
+        actions.add_widget(close)
+        self.save_button = RoundedButton(
+            text="Salva",
+            variant="primary",
+            font_size="12sp",
+            bold=True,
+        )
+        self.save_button.bind(on_release=lambda *_: self._save())
+        actions.add_widget(self.save_button)
+        card.add_widget(actions)
+
+        self.content = card
+        self._select_tab(self._active_tab)
+
+    def _select_tab(self, tab_id: str) -> None:
+        if tab_id not in self._tab_ids:
+            return
+        self._active_tab = tab_id
+        for chip in self.tab_row.children:
+            chip.selected = getattr(chip, "tab_id", None) == tab_id
+
+        self._field_widgets = []
+        self._raw_input = None
+        self._raw_chips = []
+        self._clear_message()
+        self.body.clear_widgets()
+
+        if tab_id == "json":
+            self._build_json_editor()
+        else:
+            self._build_fields(tab_id)
+
+    def _build_fields(self, tab_id: str) -> None:
+        try:
+            values = settings.read_tab_values(tab_id)
+        except Exception as exc:
+            self._show_message(str(exc), "error")
+            return
+
+        tab = settings.tab_by_id(tab_id)
+        scroll = ScrollView(
+            size_hint_y=1,
+            bar_width=dp(2),
+            bar_color=(1, 1, 1, 0.14),
+            bar_inactive_color=(0, 0, 0, 0),
+        )
+        fields_box = BoxLayout(
+            orientation="vertical",
+            size_hint_y=None,
+            spacing=dp(10),
+            padding=[0, dp(2), dp(8), dp(6)],
+        )
+        fields_box.bind(minimum_height=fields_box.setter("height"))
+        for field in tab["fields"]:
+            value = values.get(
+                (field["file"], field["path"]),
+                field.get("default"),
+            )
+            if field.get("kind") == "bool":
+                widget = SettingBoolField(
+                    field["label"], settings.bool_value(value)
+                )
+            else:
+                widget = SettingTextField(
+                    field["label"],
+                    value,
+                    secret=bool(field.get("secret")),
+                )
+            self._field_widgets.append((field, widget))
+            fields_box.add_widget(widget)
+        scroll.add_widget(fields_box)
+        self.body.add_widget(scroll)
+
+    def _build_json_editor(self) -> None:
+        files_scroll = ScrollView(
+            size_hint_y=None,
+            height=dp(34),
+            do_scroll_y=False,
+            do_scroll_x=True,
+            bar_width=0,
+        )
+        files_row = BoxLayout(
+            orientation="horizontal",
+            size_hint=(None, None),
+            height=dp(34),
+            spacing=dp(7),
+        )
+        files_row.bind(minimum_width=files_row.setter("width"))
+        for name in settings.CONF_FILE_NAMES:
+            chip = ChipButton(text=name)
+            chip.file_name = name
+            chip.bind(
+                on_release=lambda btn: self._load_raw(btn.file_name)
+            )
+            self._raw_chips.append(chip)
+            files_row.add_widget(chip)
+        files_scroll.add_widget(files_row)
+        self.body.add_widget(files_scroll)
+
+        try:
+            text = settings.get_raw(self._raw_file)
+        except Exception as exc:
+            text = ""
+            self._show_message(str(exc), "error")
+        self._raw_input = ThemedTextInput(
+            text=text,
+            multiline=True,
+            write_tab=False,
+            font_size="12sp",
+            size_hint_y=1,
+            padding=[dp(10), dp(8)],
+        )
+        self.body.add_widget(self._raw_input)
+        self._sync_raw_chips()
+
+    def _load_raw(self, file_name: str) -> None:
+        if self._raw_input is None:
+            return
+        self._raw_file = file_name
+        try:
+            self._raw_input.text = settings.get_raw(file_name)
+        except Exception as exc:
+            self._show_message(str(exc), "error")
+            return
+        self._clear_message()
+        self._sync_raw_chips()
+
+    def _sync_raw_chips(self) -> None:
+        for chip in self._raw_chips:
+            chip.selected = chip.file_name == self._raw_file
+
+    def _save(self, *_args) -> None:
+        self._clear_message()
+        try:
+            if self._active_tab == "json":
+                if self._raw_input is None:
+                    return
+                settings.save_raw(self._raw_file, self._raw_input.text)
+            else:
+                if not self._field_widgets:
+                    self._show_message(
+                        "Nessun dato da salvare: controlla il file.", "error"
+                    )
+                    return
+                values = {
+                    (field["file"], field["path"]): widget.value
+                    for field, widget in self._field_widgets
+                }
+                settings.save_tab_values(self._active_tab, values)
+        except Exception as exc:
+            self._show_message(str(exc), "error")
+            return
+        self._show_message("Impostazioni salvate.", "success")
+
+    def _clear_message(self) -> None:
+        if hasattr(self, "message"):
+            self.message.text = ""
+            self.message.color = _MUTED
+
+    def _show_message(self, text: object, kind: str = "info") -> None:
+        color = {
+            "success": _SUCCESS,
+            "error": _ERROR,
+            "warning": _WARNING,
+        }.get(kind, _MUTED)
+        self.message.text = _truncate(text, 120)
+        self.message.color = color
+
+
 class MobileRoot(BoxLayout):
     def __init__(self, **kwargs):
         super().__init__(
@@ -1568,6 +1932,7 @@ class MobileRoot(BoxLayout):
         self._service_buttons: list[ChipButton] = []
         self._season_chips: list[ChipButton] = []
         self._destination_popup: DestinationPopup | None = None
+        self._settings_popup: SettingsPopup | None = None
 
         self._build_backdrop()
         self._build_header()
@@ -1653,6 +2018,17 @@ class MobileRoot(BoxLayout):
         )
         self.destination_button.bind(on_release=lambda *_: self.open_destination())
         header.add_widget(self.destination_button)
+
+        self.settings_button = IconButton(
+            "settings",
+            variant="secondary",
+            icon_color=_GHOST_TEXT,
+            size=(dp(38), dp(38)),
+            icon_size=dp(18),
+            pos_hint={"center_y": 0.5},
+        )
+        self.settings_button.bind(on_release=lambda *_: self.open_settings())
+        header.add_widget(self.settings_button)
 
         self.add_widget(header)
 
@@ -2074,8 +2450,27 @@ class MobileRoot(BoxLayout):
             and self._destination_popup.parent is not None
         ):
             self._destination_popup.dismiss()
+        if (
+            self._settings_popup is not None
+            and self._settings_popup.parent is not None
+        ):
+            self._settings_popup.dismiss()
         self._destination_popup = DestinationPopup(self)
         self._destination_popup.open()
+
+    def open_settings(self):
+        if (
+            self._destination_popup is not None
+            and self._destination_popup.parent is not None
+        ):
+            self._destination_popup.dismiss()
+        if (
+            self._settings_popup is not None
+            and self._settings_popup.parent is not None
+        ):
+            self._settings_popup.dismiss()
+        self._settings_popup = SettingsPopup(self)
+        self._settings_popup.open()
 
     def _refresh_destination(self):
         if self._destination_popup is not None:
@@ -2463,11 +2858,11 @@ class MobileRoot(BoxLayout):
         return bool(self._busy and self.download_id)
 
     def dismiss_popup(self) -> bool:
-        """Close the destination popup if it is open; True if one was closed."""
-        popup = self._destination_popup
-        if popup is not None and popup.parent is not None:
-            popup.dismiss()
-            return True
+        """Close an open popup; True if one was closed."""
+        for popup in (self._settings_popup, self._destination_popup):
+            if popup is not None and popup.parent is not None:
+                popup.dismiss()
+                return True
         return False
 
     def cancel_download(self):

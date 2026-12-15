@@ -128,6 +128,7 @@ class TestMobileApi(unittest.TestCase):
         episode download fail with AttributeError while films kept working.
         """
         context = mock.Mock()
+        context.download_errors = []
         payload = {
             "id": 1,
             "name": "Example Show",
@@ -144,6 +145,7 @@ class TestMobileApi(unittest.TestCase):
         ):
             with self.subTest(service=service):
                 scraper = mock.Mock()
+                scraper.seasons_manager.seasons = []
                 scraper.getEpisodeSeasons.return_value = ["episode-1", "episode-2"]
                 tracker = mock.Mock()
                 downloader = importlib.import_module(
@@ -167,6 +169,7 @@ class TestMobileApi(unittest.TestCase):
                         download_id="test-download",
                     )
 
+                scraper.getNumberSeason.assert_called_once()
                 scraper.getEpisodeSeasons.assert_called_once_with(2)
                 download_episode.assert_called_once_with(
                     "episode-2", 2, 2, scraper
@@ -217,6 +220,7 @@ class TestMobileApi(unittest.TestCase):
 
     def test_book_download_uses_book_downloader(self):
         context = mock.Mock()
+        context.download_errors = []
         tracker = mock.Mock()
         payload = {
             "id": "42:hash",

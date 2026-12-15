@@ -411,6 +411,7 @@ def download(
             # A fresh scraper may not have seasons/volumes cached yet; loading
             # them first makes downloads work without a prior get_details()
             # call (and is a no-op when they are cached).
+            provider.seasons(scraper)
             episodes = provider.episodes(scraper, season)
             if not (1 <= episode <= len(episodes)):
                 raise MobileError(
