@@ -551,6 +551,62 @@ class TestMirrorFallback(unittest.TestCase):
         self.assertEqual(seen, ["https://blocked.sk", "https://good.gl"])
         self.assertEqual(fake.domains, ["https://good.gl"])
 
+    def test_mirror_report_probes_without_switching_the_client(self):
+        checks = [
+            self._check(
+                "https://blocked.sk",
+                DomainStatus.DIAMWALL_BLOCKED,
+                False,
+            ),
+            self._check("https://good.gl"),
+        ]
+        checks[0].http_status = 513
+        checks[0].detail = "DiamWall anti-bot response"
+        checks[1].http_status = 200
+        captured = {}
+
+        def probe(domains, options):
+            captured["domains"] = list(domains)
+            captured["options"] = options
+            return list(checks)
+
+        with mock.patch.object(
+            zclient, "configured_domain", return_value="https://blocked.sk"
+        ), mock.patch.object(
+            zclient,
+            "known_domains",
+            return_value=["https://blocked.sk", "https://good.gl"],
+        ), mock.patch.object(
+            zclient, "configured_proxy", return_value="http://proxy:8080"
+        ), mock.patch.object(
+            zclient, "has_configured_credentials", return_value=False
+        ), mock.patch.object(
+            zclient, "storage_dir", return_value="/tmp/zlib"
+        ), mock.patch.object(
+            zclient, "probe_domains", side_effect=probe
+        ):
+            report = zclient.mirror_report()
+
+        self.assertEqual(
+            captured["domains"],
+            ["https://blocked.sk", "https://good.gl"],
+        )
+        self.assertEqual(captured["options"].proxy_url, "http://proxy:8080")
+        self.assertEqual(
+            captured["options"].path, zclient.EAPI_DOMAINS_INFO_PATH
+        )
+        self.assertEqual(report["configured_domain"], "https://blocked.sk")
+        self.assertEqual(report["working_domain"], "https://good.gl")
+        self.assertEqual(report["storage_dir"], "/tmp/zlib")
+        self.assertFalse(report["has_credentials"])
+        self.assertEqual(
+            [item["domain"] for item in report["mirrors"]],
+            ["https://blocked.sk", "https://good.gl"],
+        )
+        self.assertEqual(report["mirrors"][0]["status"], "diamwall_blocked")
+        self.assertEqual(report["mirrors"][0]["http_status"], 513)
+        self.assertTrue(report["mirrors"][1]["eapi"])
+
 
 class TestServiceContract(unittest.TestCase):
     def test_site_metadata(self):

@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from http.cookiejar import Cookie, CookieJar
 from typing import Any, Callable, Iterable, Mapping
 
+from StreamingCommunity.tls import urllib_https_handler
+
 from .constants import (
     DEFAULT_TIMEOUT_SECONDS,
     DEFAULT_USER_AGENT,
@@ -211,7 +213,11 @@ class Client:
             if download_retries is not None
             else _parse_retries(os.environ.get(ENV_RETRIES))
         )
-        handlers: list[Any] = [_NoRedirect(), urllib.request.HTTPCookieProcessor(self._jar)]
+        handlers: list[Any] = [
+            _NoRedirect(),
+            urllib.request.HTTPCookieProcessor(self._jar),
+            urllib_https_handler(),
+        ]
         if proxy_value:
             handlers.append(
                 urllib.request.ProxyHandler({"http": proxy_value, "https": proxy_value})

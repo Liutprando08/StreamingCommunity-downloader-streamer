@@ -151,6 +151,175 @@ class TestMobileSettings(unittest.TestCase):
             data["streamingcommunity"]["mirrors"], ["https://mirror.test"]
         )
 
+    def test_domain_url_is_validated_and_normalized(self):
+        with mock.patch.object(settings, "_reload_runtime") as reload:
+            settings.save_tab_values(
+                "domains",
+                {("domains.json", "zlibrary.full_url"): " https://article.sk/ "},
+            )
+        reload.assert_called_once()
+        self.assertEqual(
+            self._read("domains.json")["zlibrary"]["full_url"],
+            "https://article.sk",
+        )
+
+    def test_invalid_domain_is_rejected_without_writing(self):
+        before = self._read("domains.json")
+        for bad in (
+            "article.sk",
+            "ftp://article.sk",
+            "https://artic le.sk",
+            "https://article.sk?x=1",
+            "https://",
+            "https://article.sk:notaport",
+        ):
+            with self.subTest(bad=bad):
+                with mock.patch.object(
+                    settings, "_reload_runtime"
+                ) as reload:
+                    with self.assertRaises(settings.SettingsError):
+                        settings.save_tab_values(
+                            "domains",
+                            {("domains.json", "zlibrary.full_url"): bad},
+                        )
+                reload.assert_not_called()
+                self.assertEqual(self._read("domains.json"), before)
+
+    def test_empty_domain_is_allowed(self):
+        with mock.patch.object(settings, "_reload_runtime") as reload:
+            settings.save_tab_values(
+                "domains",
+                {("domains.json", "zlibrary.full_url"): "  "},
+            )
+        reload.assert_called_once()
+        self.assertEqual(
+            self._read("domains.json")["zlibrary"]["full_url"], ""
+        )
+
+    def test_proxy_fields_are_validated(self):
+        with mock.patch.object(settings, "_reload_runtime") as reload:
+            settings.save_tab_values(
+                "zlibrary",
+                {
+                    ("config.json", "ZLIBRARY.proxy"): (
+                        " http://127.0.0.1:8080/ "
+                    )
+                },
+            )
+        reload.assert_called_once()
+        self.assertEqual(
+            self._read("config.json")["ZLIBRARY"]["proxy"],
+            "http://127.0.0.1:8080",
+        )
+        self.assertEqual(
+            self._read("login.json")["zlibrary"]["email"],
+            "a@example.test",
+        )
+
+        for bad in (
+            "127.0.0.1:8080",
+            "ftp://proxy.example:21",
+            "http://",
+            "http://proxy.example:badport",
+            "socks5://proxy.example?x=1",
+        ):
+            with self.subTest(bad=bad):
+                with mock.patch.object(
+                    settings, "_reload_runtime"
+                ) as reload:
+                    with self.assertRaises(settings.SettingsError):
+                        settings.save_tab_values(
+                            "network",
+                            {
+                                ("config.json", "REQUESTS.proxy.http"): bad
+                            },
+                        )
+                reload.assert_not_called()
+
+        with mock.patch.object(settings, "_reload_runtime"):
+            settings.save_tab_values(
+                "network",
+                {
+                    ("config.json", "REQUESTS.proxy.https"): (
+                        "socks5://127.0.0.1:1080"
+                    ),
+                    ("config.json", "REQUESTS.proxy.http"): "",
+                },
+            )
+        proxy = self._read("config.json")["REQUESTS"]["proxy"]
+        self.assertEqual(proxy["https"], "socks5://127.0.0.1:1080")
+        self.assertEqual(proxy["http"], "")
+
+    def test_zlibrary_diagnostics_use_saved_client_config(self):
+        report = {
+            "configured_domain": "https://z-lib.sk",
+            "working_domain": "https://article.sk",
+            "proxy": "",
+            "has_credentials": False,
+            "storage_dir": "/tmp/zlib",
+            "mirrors": [
+                {
+                    "domain": "https://z-lib.sk",
+                    "status": "diamwall_blocked",
+                    "http_status": 513,
+                    "detail": "DiamWall anti-bot response",
+                    "eapi": False,
+                },
+                {
+                    "domain": "https://article.sk",
+                    "status": "healthy",
+                    "http_status": 200,
+                    "detail": "",
+                    "eapi": True,
+                },
+            ],
+        }
+
+        def module(name: str, **attrs):
+            mod = types.ModuleType(name)
+            mod.__path__ = []
+            for key, value in attrs.items():
+                setattr(mod, key, value)
+            return mod
+
+        fake_client = module(
+            "StreamingCommunity.services.zlibrary.client",
+            configured_domain=mock.Mock(return_value="https://z-lib.sk"),
+            configured_proxy=mock.Mock(return_value=""),
+            has_configured_credentials=mock.Mock(return_value=False),
+            storage_dir=mock.Mock(return_value="/tmp/zlib"),
+            mirror_report=mock.Mock(return_value=report),
+        )
+        fake_zlib = module(
+            "StreamingCommunity.services.zlibrary", client=fake_client
+        )
+        fake_services = module(
+            "StreamingCommunity.services", zlibrary=fake_zlib
+        )
+        fakes = {
+            "StreamingCommunity.services": fake_services,
+            "StreamingCommunity.services.zlibrary": fake_zlib,
+            "StreamingCommunity.services.zlibrary.client": fake_client,
+        }
+        with mock.patch.dict(sys.modules, fakes):
+            summary = settings.zlibrary_summary()
+            checked = settings.check_zlibrary()
+
+        self.assertEqual(
+            summary,
+            {
+                "configured_domain": "https://z-lib.sk",
+                "proxy": "",
+                "has_credentials": False,
+                "storage_dir": "/tmp/zlib",
+                "tls": mock.ANY,
+            },
+        )
+        self.assertTrue(summary["tls"]["readable"])
+        self.assertGreater(summary["tls"]["certificates"], 0)
+        self.assertEqual(checked, report)
+        fake_client.mirror_report.assert_called_once_with()
+
     def test_password_is_not_stripped(self):
         with mock.patch.object(settings, "_reload_runtime"):
             settings.save_tab_values(

@@ -1567,7 +1567,7 @@ class SettingTextField(BoxLayout):
     """Labelled text input for one configuration value."""
 
     def __init__(self, label: str, value: object, *,
-                 secret: bool = False, **kwargs):
+                 secret: bool = False, hint_text: str = "", **kwargs):
         kwargs.setdefault("orientation", "vertical")
         kwargs.setdefault("size_hint_y", None)
         kwargs.setdefault("height", dp(66))
@@ -1590,12 +1590,38 @@ class SettingTextField(BoxLayout):
             multiline=False,
             write_tab=False,
             password=secret,
+            hint_text=hint_text,
             font_size="13sp",
             size_hint_y=None,
             height=dp(44),
             padding=[dp(12), dp(10)],
         )
-        self.add_widget(self.input)
+        if secret:
+            row = BoxLayout(
+                orientation="horizontal",
+                size_hint_y=None,
+                height=dp(44),
+                spacing=dp(6),
+            )
+            self.input.size_hint_x = 1
+            row.add_widget(self.input)
+            self._reveal = RoundedButton(
+                text="Mostra",
+                variant="ghost",
+                font_size="10sp",
+                size_hint=(None, None),
+                size=(dp(68), dp(44)),
+                radius=dp(10),
+            )
+            self._reveal.bind(on_release=self._toggle_secret)
+            row.add_widget(self._reveal)
+            self.add_widget(row)
+        else:
+            self.add_widget(self.input)
+
+    def _toggle_secret(self, *_args) -> None:
+        self.input.password = not self.input.password
+        self._reveal.text = "Mostra" if self.input.password else "Nascondi"
 
     @property
     def value(self) -> str:
@@ -1657,6 +1683,16 @@ class SettingsPopup(Popup):
         self._raw_input: ThemedTextInput | None = None
         self._raw_file = settings.CONF_FILE_NAMES[0]
         self._raw_chips: list[ChipButton] = []
+        # Keep unsaved edits while switching tabs/files; "Ricarica" discards
+        # the draft and rereads the JSON from disk.
+        self._drafts: dict[str, dict[tuple[str, str], Any]] = {}
+        self._raw_drafts: dict[str, str] = {}
+        self._diag_result: dict | None = None
+        self._diag_running = False
+        self._diag_token = 0
+        self._diag_button: RoundedButton | None = None
+        self._diag_label: Label | None = None
+        self._zl_summary_label: Label | None = None
 
         card = Card(
             orientation="vertical",
@@ -1721,14 +1757,14 @@ class SettingsPopup(Popup):
         self.message = Label(
             text="",
             color=_MUTED,
-            font_size="10sp",
+            font_size="10.5sp",
             halign="left",
             valign="middle",
-            max_lines=1,
+            max_lines=2,
             shorten=True,
             shorten_from="right",
             size_hint_y=None,
-            height=dp(18),
+            height=dp(34),
         )
         card.add_widget(_fit_text(self.message))
 
@@ -1740,6 +1776,13 @@ class SettingsPopup(Popup):
         )
         close.bind(on_release=lambda *_: self.dismiss())
         actions.add_widget(close)
+        self.reload_button = RoundedButton(
+            text="Ricarica",
+            variant="secondary",
+            font_size="12sp",
+        )
+        self.reload_button.bind(on_release=self._reload_current)
+        actions.add_widget(self.reload_button)
         self.save_button = RoundedButton(
             text="Salva",
             variant="primary",
@@ -1751,11 +1794,33 @@ class SettingsPopup(Popup):
         card.add_widget(actions)
 
         self.content = card
-        self._select_tab(self._active_tab)
+        self._select_tab(self._active_tab, capture=False)
 
-    def _select_tab(self, tab_id: str) -> None:
+    # ── drafts / navigation ──────────────────────────────────────────────
+    def _capture_draft(self) -> None:
+        if self._active_tab == "json":
+            if self._raw_input is not None:
+                self._raw_drafts[self._raw_file] = self._raw_input.text
+        elif self._field_widgets:
+            self._drafts[self._active_tab] = {
+                (field["file"], field["path"]): widget.value
+                for field, widget in self._field_widgets
+            }
+
+    def _blur_inputs(self) -> None:
+        if self._raw_input is not None:
+            self._raw_input.focus = False
+        for _field, widget in self._field_widgets:
+            text_input = getattr(widget, "input", None)
+            if text_input is not None:
+                text_input.focus = False
+
+    def _select_tab(self, tab_id: str, *, capture: bool = True) -> None:
         if tab_id not in self._tab_ids:
             return
+        if capture:
+            self._capture_draft()
+            self._blur_inputs()
         self._active_tab = tab_id
         for chip in self.tab_row.children:
             chip.selected = getattr(chip, "tab_id", None) == tab_id
@@ -1763,6 +1828,9 @@ class SettingsPopup(Popup):
         self._field_widgets = []
         self._raw_input = None
         self._raw_chips = []
+        self._diag_button = None
+        self._diag_label = None
+        self._zl_summary_label = None
         self._clear_message()
         self.body.clear_widgets()
 
@@ -1775,10 +1843,11 @@ class SettingsPopup(Popup):
         try:
             values = settings.read_tab_values(tab_id)
         except Exception as exc:
-            self._show_message(str(exc), "error")
+            self._show_message(f"{exc} (usa la sezione JSON per correggere il file).", "error")
             return
 
         tab = settings.tab_by_id(tab_id)
+        draft = self._drafts.get(tab_id)
         scroll = ScrollView(
             size_hint_y=1,
             bar_width=dp(2),
@@ -1792,11 +1861,14 @@ class SettingsPopup(Popup):
             padding=[0, dp(2), dp(8), dp(6)],
         )
         fields_box.bind(minimum_height=fields_box.setter("height"))
+        if tab_id == "zlibrary":
+            fields_box.add_widget(self._build_zlibrary_card())
         for field in tab["fields"]:
-            value = values.get(
-                (field["file"], field["path"]),
-                field.get("default"),
-            )
+            key = (field["file"], field["path"])
+            if draft is not None and key in draft:
+                value = draft[key]
+            else:
+                value = values.get(key, field.get("default"))
             if field.get("kind") == "bool":
                 widget = SettingBoolField(
                     field["label"], settings.bool_value(value)
@@ -1806,11 +1878,199 @@ class SettingsPopup(Popup):
                     field["label"],
                     value,
                     secret=bool(field.get("secret")),
+                    hint_text=str(field.get("hint_text") or ""),
                 )
             self._field_widgets.append((field, widget))
             fields_box.add_widget(widget)
         scroll.add_widget(fields_box)
         self.body.add_widget(scroll)
+
+    # ── Z-Library diagnostics ────────────────────────────────────────────
+    _ZL_STATUS_LABELS = {
+        "healthy": "OK",
+        "challenged": "challenge",
+        "diamwall_blocked": "bloccato",
+        "redirect_loop": "loop",
+        "http_error": "errore HTTP",
+        "network_error": "rete",
+        "invalid_domain": "non valido",
+    }
+
+    def _update_zl_summary(self) -> None:
+        label = self._zl_summary_label
+        if label is None:
+            return
+        try:
+            info = settings.zlibrary_summary()
+        except Exception as exc:
+            label.text = f"Stato Z-Library non disponibile: {exc}"
+            return
+        domain = info.get("configured_domain") or "automatico"
+        proxy = info.get("proxy") or "nessuno"
+        account = "configurato" if info.get("has_credentials") else "anonimo"
+        tls_info = info.get("tls") if isinstance(info.get("tls"), dict) else {}
+        tls_count = int(tls_info.get("certificates") or 0)
+        if tls_info.get("readable") and tls_count > 0:
+            tls_status = f"TLS: {tls_count} certificati CA"
+        else:
+            tls_status = "TLS: bundle CA non disponibile"
+        label.text = (
+            f"Mirror configurato: {domain}\n"
+            f"Proxy: {proxy} · Account: {account}\n"
+            f"{tls_status}"
+        )
+
+    def _build_zlibrary_card(self) -> Card:
+        card = Card(
+            orientation="vertical",
+            bg=_SURFACE_HI,
+            border=_BORDER_SOFT,
+            radius=dp(12),
+            padding=[dp(10), dp(8), dp(10), dp(8)],
+            spacing=dp(6),
+            size_hint_y=None,
+            height=dp(180),
+        )
+        summary = Label(
+            text="",
+            color=_GHOST_TEXT,
+            font_size="10.5sp",
+            halign="left",
+            valign="middle",
+            size_hint_y=None,
+            height=dp(48),
+        )
+        card.add_widget(_fit_text(summary))
+        self._zl_summary_label = summary
+        self._update_zl_summary()
+
+        self._diag_button = RoundedButton(
+            text="Verifica connessione Z-Library",
+            variant="secondary",
+            font_size="11sp",
+            bold=True,
+            size_hint_y=None,
+            height=dp(36),
+        )
+        self._diag_button.bind(on_release=lambda *_: self._test_zlibrary())
+        self._diag_button.disabled = self._diag_running
+        card.add_widget(self._diag_button)
+
+        result = Label(
+            text="",
+            color=_MUTED,
+            font_size="10sp",
+            halign="left",
+            valign="top",
+            size_hint_y=1,
+            max_lines=4,
+            shorten=True,
+            shorten_from="right",
+        )
+        card.add_widget(_fit_text(result))
+        self._diag_label = result
+        self._render_zl_result()
+        return card
+
+    def _render_zl_result(self) -> None:
+        label = self._diag_label
+        if label is None:
+            return
+        if self._diag_running:
+            label.text = "Verifica in corso…"
+            label.color = _MUTED
+            return
+        state = self._diag_result
+        if not state:
+            label.text = "Premi il pulsante per verificare i mirror Z-Library."
+            label.color = _MUTED
+            return
+        error = str(state.get("error") or "")
+        result = state.get("result")
+        if error or not isinstance(result, dict):
+            label.text = _truncate(
+                f"Verifica non riuscita: {error or 'risposta non valida'}", 220
+            )
+            label.color = _ERROR
+            return
+
+        working = str(result.get("working_domain") or "")
+        configured = str(result.get("configured_domain") or "")
+        mirrors = result.get("mirrors") or []
+        counts: dict[str, int] = {}
+        for item in mirrors:
+            if not isinstance(item, dict):
+                continue
+            status = str(item.get("status") or "")
+            counts[status] = counts.get(status, 0) + 1
+        summary = ", ".join(
+            f"{count} {self._ZL_STATUS_LABELS.get(status, status)}"
+            for status, count in counts.items()
+        )
+
+        if working and configured and configured != working:
+            configured_status = next(
+                (
+                    str(item.get("status") or "")
+                    for item in mirrors
+                    if isinstance(item, dict) and item.get("domain") == configured
+                ),
+                "",
+            )
+            reason = self._ZL_STATUS_LABELS.get(
+                configured_status, configured_status or "non disponibile"
+            )
+            label.text = (
+                f"Funzionante: {working}\n"
+                f"Configurato {configured} ({reason}): verrà usato il fallback."
+            )
+            label.color = _WARNING
+        elif working:
+            label.text = f"Connessione riuscita: {working}\nMirror verificati: {summary}"
+            label.color = _SUCCESS
+        else:
+            label.text = (
+                f"Nessun mirror Z-Library raggiungibile ({summary or 'nessuna risposta'}).\n"
+                "Controlla la connessione o imposta un proxy."
+            )
+            label.color = _ERROR
+
+    def _test_zlibrary(self, *_args) -> None:
+        if self._diag_running:
+            return
+        self._diag_running = True
+        self._diag_token += 1
+        token = self._diag_token
+        self._diag_result = None
+        if self._diag_button is not None:
+            self._diag_button.disabled = True
+        self._render_zl_result()
+
+        def worker() -> None:
+            try:
+                result = settings.check_zlibrary()
+                error = ""
+            except Exception as exc:
+                result = None
+                error = str(exc)
+            Clock.schedule_once(
+                lambda *_: self._on_zl_result(token, result, error), 0
+            )
+
+        threading.Thread(
+            target=worker, name="zlibrary-check", daemon=True
+        ).start()
+
+    def _on_zl_result(
+        self, token: int, result: dict | None, error: str
+    ) -> None:
+        if token != self._diag_token:
+            return
+        self._diag_running = False
+        self._diag_result = {"result": result, "error": error}
+        if self._diag_button is not None:
+            self._diag_button.disabled = False
+        self._render_zl_result()
 
     def _build_json_editor(self) -> None:
         files_scroll = ScrollView(
@@ -1838,11 +2098,13 @@ class SettingsPopup(Popup):
         files_scroll.add_widget(files_row)
         self.body.add_widget(files_scroll)
 
-        try:
-            text = settings.get_raw(self._raw_file)
-        except Exception as exc:
-            text = ""
-            self._show_message(str(exc), "error")
+        text = self._raw_drafts.get(self._raw_file)
+        if text is None:
+            try:
+                text = settings.get_raw(self._raw_file)
+            except Exception as exc:
+                text = ""
+                self._show_message(str(exc), "error")
         self._raw_input = ThemedTextInput(
             text=text,
             multiline=True,
@@ -1857,18 +2119,41 @@ class SettingsPopup(Popup):
     def _load_raw(self, file_name: str) -> None:
         if self._raw_input is None:
             return
+        self._raw_drafts[self._raw_file] = self._raw_input.text
+        draft = self._raw_drafts.get(file_name)
+        if draft is None:
+            try:
+                draft = settings.get_raw(file_name)
+            except Exception as exc:
+                self._show_message(str(exc), "error")
+                return
         self._raw_file = file_name
-        try:
-            self._raw_input.text = settings.get_raw(file_name)
-        except Exception as exc:
-            self._show_message(str(exc), "error")
-            return
+        self._raw_input.text = draft
         self._clear_message()
         self._sync_raw_chips()
 
     def _sync_raw_chips(self) -> None:
         for chip in self._raw_chips:
             chip.selected = chip.file_name == self._raw_file
+
+    def _reload_current(self, *_args) -> None:
+        self._blur_inputs()
+        self._clear_message()
+        if self._active_tab == "json":
+            self._raw_drafts.pop(self._raw_file, None)
+            if self._raw_input is None:
+                return
+            try:
+                self._raw_input.text = settings.get_raw(self._raw_file)
+            except Exception as exc:
+                self._show_message(str(exc), "error")
+                return
+            self._sync_raw_chips()
+            self._show_message("File ricaricato dal disco.", "info")
+            return
+        self._drafts.pop(self._active_tab, None)
+        self._select_tab(self._active_tab, capture=False)
+        self._show_message("Valori ricaricati dal disco.", "info")
 
     def _save(self, *_args) -> None:
         self._clear_message()
@@ -1877,6 +2162,7 @@ class SettingsPopup(Popup):
                 if self._raw_input is None:
                     return
                 settings.save_raw(self._raw_file, self._raw_input.text)
+                self._raw_drafts.pop(self._raw_file, None)
             else:
                 if not self._field_widgets:
                     self._show_message(
@@ -1888,9 +2174,15 @@ class SettingsPopup(Popup):
                     for field, widget in self._field_widgets
                 }
                 settings.save_tab_values(self._active_tab, values)
+                self._drafts.pop(self._active_tab, None)
         except Exception as exc:
             self._show_message(str(exc), "error")
             return
+        self._blur_inputs()
+        self._diag_result = None
+        if self._active_tab == "zlibrary":
+            self._update_zl_summary()
+        self._render_zl_result()
         self._show_message("Impostazioni salvate.", "success")
 
     def _clear_message(self) -> None:
@@ -1904,7 +2196,7 @@ class SettingsPopup(Popup):
             "error": _ERROR,
             "warning": _WARNING,
         }.get(kind, _MUTED)
-        self.message.text = _truncate(text, 120)
+        self.message.text = _truncate(text, 240)
         self.message.color = color
 
 

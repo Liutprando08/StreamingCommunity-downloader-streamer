@@ -79,9 +79,25 @@ Excluded on purpose:
 ## Runtime behaviour
 
 - `bootstrap.prepare()` runs before any `StreamingCommunity` import. It sets
-  `STREAMINGCOMMUNITY_HOME` (app private dir) and `STREAMINGCOMMUNITY_OUTPUT`
-  (`<home>/Video`), seeds `Conf/` from the bundled copy and changes CWD so
-  relative output folders resolve correctly.
+  `STREAMINGCOMMUNITY_HOME` (app private dir), `STREAMINGCOMMUNITY_OUTPUT`
+  (`<home>/Video`) and `ZLIB_CONFIG_DIR` (`<home>/.config/zlib`), points
+  `HOME` at the private dir on Android, seeds `Conf/` from the bundled copy
+  and changes CWD so relative output folders resolve correctly.
+- The **Impostazioni** screen edits the common options of every `Conf/*.json`
+  file (including Z-Library credentials/proxy and domains) or the raw JSON:
+  URLs and proxy fields are validated and normalised before writing, unsaved
+  drafts survive tab/file switches, **Mostra** reveals secret fields and
+  **Ricarica** rereads the current file from disk. The Z-Library tab shows the
+  configured mirror/proxy/account/TLS status and has a **Verifica connessione
+  Z-Library** button that probes the mirrors in a background thread and
+  reports which host works (or why the saved one is blocked). Z-Library works
+  anonymously; optional credentials in `Conf/login.json` persist to the
+  private engine session directory above.
+- TLS trust is resolved deterministically from the bundled `certifi` bundle
+  (copied into app-private storage if needed): `bootstrap` force-sets
+  `SSL_CERT_FILE`/`REQUESTS_CA_BUNDLE`/`CURL_CA_BUNDLE`, while `urllib`
+  openers, `httpx2` clients and SMTP pass an explicit `SSLContext` because
+  Android's OpenSSL ignores those env vars when loading default paths.
 - Tool resolution is lazy: importing `StreamingCommunity.setup` no longer
   downloads binaries or hits the network.
 - `api.configure()` enables the existing GUI mode of the download tracker, so

@@ -25,6 +25,7 @@ from StreamingCommunity.zlib_engine import (
     Session,
     SessionExpired,
     TransportError,
+    config_dir,
     load_session,
     save_session,
 )
@@ -121,6 +122,11 @@ def search_options() -> SearchOptions:
 
 def fetch_cover_enabled() -> bool:
     return bool(config_manager.config.get("ZLIBRARY", "fetch_cover", bool, False))
+
+
+def storage_dir() -> str:
+    """Return the directory where the engine persists its optional session."""
+    return str(config_dir())
 
 
 # ── credentials ─────────────────────────────────────────────────────────────
@@ -234,6 +240,53 @@ def find_working_domain(exclude: set[str] | None = None) -> str:
         _resolved_domain = domain
     logger.info("zlibrary: using mirror %s", domain)
     return domain
+
+
+def mirror_report() -> dict[str, object]:
+    """Probe the candidate mirrors without touching the cached client.
+
+    Used by the Android settings screen to explain why search/download works
+    or which mirror/proxy is blocking it.  No credentials are sent and the
+    process-wide ``_resolved_domain``/client are left unchanged.
+    """
+    configured = configured_domain()
+    candidates: list[str] = [configured] if configured else []
+    for domain in known_domains():
+        if domain not in candidates:
+            candidates.append(domain)
+
+    proxy = configured_proxy()
+    checks = probe_domains(
+        candidates,
+        DomainProbeOptions(proxy_url=proxy, path=EAPI_DOMAINS_INFO_PATH),
+    )
+    order = {domain: index for index, domain in enumerate(candidates)}
+    ordered = sorted(checks, key=lambda check: order.get(check.domain, len(order)))
+    working = next(
+        (
+            check.domain
+            for check in ordered
+            if check.status == DomainStatus.HEALTHY and check.zlib_eapi
+        ),
+        "",
+    )
+    return {
+        "configured_domain": configured,
+        "working_domain": working,
+        "proxy": proxy,
+        "has_credentials": has_configured_credentials(),
+        "storage_dir": storage_dir(),
+        "mirrors": [
+            {
+                "domain": check.domain,
+                "status": str(check.status),
+                "http_status": int(check.http_status or 0),
+                "detail": check.detail or "",
+                "eapi": bool(check.zlib_eapi),
+            }
+            for check in ordered
+        ],
+    }
 
 
 def _switch_mirror(client: Client, *, exclude: set[str] | None = None) -> None:
@@ -366,7 +419,9 @@ __all__ = [
     "configured_credentials",
     "has_configured_credentials",
     "missing_credentials_message",
+    "storage_dir",
     "find_working_domain",
+    "mirror_report",
     "run_with_mirror_retry",
     "get_client",
     "reset_client",

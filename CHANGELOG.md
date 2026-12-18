@@ -32,6 +32,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Z-Library book service (CLI site 26, TUI `Libri` sector) backed by the vendored
   `StreamingCommunity.zlib_engine`, with an atomic book queue kind, progress and
   cancel bridging, and credentials from `Conf/login.json`.
+- Android **Impostazioni** screen improvements: validated/normalised domain and
+  proxy URLs before saving, preserved unsaved drafts across tab/file switches,
+  a **Ricarica** button, secret-field visibility toggles, and a Z-Library
+  diagnostics card that shows the active mirror/proxy/account and probes all
+  known mirrors asynchronously.
+- `StreamingCommunity.mobile.bootstrap.prepare()` now pins `ZLIB_CONFIG_DIR`
+  (and `HOME` on Android) inside the writable app home, so optional Z-Library
+  sessions persist on Android; the mobile API payload also preserves the
+  anonymous `_download_url` across the search→download round-trip.
 - 1Waves service (CLI site 27, TUI `Film/Serie` sector): TMDB-backed search and
   seasons from `1waves.gd`, playback resolved through Vidrock.
 
@@ -65,9 +74,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `-extension_picky 0` for HLS inputs. ffmpeg is also no longer started with
   `-loglevel quiet` on Android, and its stderr is mirrored to a file so the
   next failure reports the actual reason instead of only an exit code.
-- Android TLS uses the bundled `certifi` CA file (`SSL_CERT_FILE`) instead of
-  disabling certificate verification when `certifi` is unavailable. yt-dlp no
-  longer forces `nocheckcertificate`; set `REQUESTS.verify` to `false` in
+- Android TLS explicitly loads the bundled `certifi` CA file into every
+  `urllib`/`httpx2`/SMTP SSL context and force-exports `SSL_CERT_FILE`,
+  `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`. Android's OpenSSL ignores those
+  environment variables when loading its default store (`AT_SECURE`), which
+  previously left `urllib` and Z-Library mirror probes with an empty trust
+  store and `CERTIFICATE_VERIFY_FAILED`. yt-dlp no longer forces
+  `nocheckcertificate`; set `REQUESTS.verify` to `false` in
   `Conf/config.json` to opt out.
 - Z-Library searches no longer fail when the configured mirror is behind an
   anti-bot interstitial (HTTP 513): the client probes the known mirrors, keeps

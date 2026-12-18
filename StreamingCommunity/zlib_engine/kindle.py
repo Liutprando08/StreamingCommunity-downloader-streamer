@@ -19,6 +19,8 @@ from datetime import datetime
 from email.utils import format_datetime
 from typing import Any
 
+from StreamingCommunity.tls import create_ssl_context
+
 from .errors import SMTPSend
 
 __all__ = [
@@ -276,7 +278,7 @@ def _mode_hint(security: str, exc: BaseException) -> str:
 
 
 def _tls_context() -> ssl.SSLContext:
-    context = ssl.create_default_context()
+    context = create_ssl_context()
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     return context
 

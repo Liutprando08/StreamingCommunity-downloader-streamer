@@ -19,6 +19,8 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
+from StreamingCommunity.tls import urllib_https_handler
+
 from .client import Client, _NoRedirect, check_cancelled
 from .errors import ZlibError
 
@@ -161,7 +163,7 @@ def _validate_cover_url(target: urllib.parse.SplitResult) -> None:
 
 
 def _cover_opener(client: Client) -> urllib.request.OpenerDirector:
-    handlers: list = [_NoRedirect()]
+    handlers: list = [_NoRedirect(), urllib_https_handler()]
     proxy = getattr(client, "_proxy_value", "")
     if proxy:
         handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))

@@ -12,7 +12,10 @@ import logging
 import os
 import tempfile
 import threading
+import urllib.parse
 from typing import Any
+
+from StreamingCommunity import tls
 
 logger = logging.getLogger(__name__)
 
@@ -207,15 +210,17 @@ SETTINGS_TABS: tuple[dict[str, Any], ...] = (
                 "file": "config.json",
                 "path": "REQUESTS.proxy.http",
                 "label": "Proxy HTTP",
-                "kind": "str",
+                "kind": "proxy",
                 "default": "",
+                "hint_text": "http://host:porta",
             },
             {
                 "file": "config.json",
                 "path": "REQUESTS.proxy.https",
                 "label": "Proxy HTTPS",
-                "kind": "str",
+                "kind": "proxy",
                 "default": "",
+                "hint_text": "http://host:porta",
             },
         ),
     },
@@ -289,8 +294,9 @@ SETTINGS_TABS: tuple[dict[str, Any], ...] = (
                 "file": "config.json",
                 "path": "ZLIBRARY.proxy",
                 "label": "Proxy Z-Library",
-                "kind": "str",
+                "kind": "proxy",
                 "default": "",
+                "hint_text": "http://host:porta",
             },
             {
                 "file": "config.json",
@@ -310,8 +316,9 @@ SETTINGS_TABS: tuple[dict[str, Any], ...] = (
                 "file": "domains.json",
                 "path": f"{service}.full_url",
                 "label": label,
-                "kind": "str",
+                "kind": "url",
                 "default": "",
+                "hint_text": "https://esempio.com",
             }
             for service, label in _DOMAIN_SERVICES
         ),
@@ -398,6 +405,52 @@ def bool_value(value: Any) -> bool:
     return bool(value)
 
 
+_URL_SCHEMES = ("http", "https")
+_PROXY_SCHEMES = ("http", "https", "socks4", "socks5", "socks5h")
+
+
+def _validate_endpoint(
+    text: str,
+    label: str,
+    schemes: tuple[str, ...],
+    *,
+    allow_empty: bool,
+) -> str:
+    """Validate and normalise a domain/proxy URL typed in the settings UI.
+
+    Empty domains are allowed (the service falls back to its built-in host),
+    while malformed values are rejected before anything is written so a typo
+    cannot break the Android app on the next launch.
+    """
+    if not text:
+        if allow_empty:
+            return ""
+        raise SettingsError(f"{label}: inserisci un indirizzo valido.")
+
+    if any(char.isspace() for char in text):
+        raise SettingsError(f"{label}: l'indirizzo non può contenere spazi.")
+
+    try:
+        parts = urllib.parse.urlsplit(text)
+        _ = parts.port  # validates a malformed/out-of-range port
+    except ValueError as exc:
+        raise SettingsError(f"{label}: indirizzo non valido ({exc}).") from exc
+
+    scheme = parts.scheme.lower()
+    if scheme not in schemes:
+        expected = " o ".join(f"{item}://" for item in schemes)
+        raise SettingsError(f"{label}: usa un indirizzo {expected} valido.")
+    if not parts.hostname:
+        raise SettingsError(f"{label}: manca il nome host nell'indirizzo.")
+    if parts.query or parts.fragment:
+        raise SettingsError(
+            f"{label}: l'indirizzo non deve contenere parametri o frammenti."
+        )
+
+    path = parts.path.rstrip("/")
+    return urllib.parse.urlunsplit((scheme, parts.netloc, path, "", ""))
+
+
 def _coerce(field: dict[str, Any], value: Any) -> Any:
     kind = field.get("kind", "str")
     label = field.get("label") or field.get("path", "Campo")
@@ -423,6 +476,10 @@ def _coerce(field: dict[str, Any], value: Any) -> Any:
     text = "" if value is None else str(value)
     if field.get("strip", True):
         text = text.strip()
+    if kind == "url":
+        return _validate_endpoint(text, label, _URL_SCHEMES, allow_empty=True)
+    if kind == "proxy":
+        return _validate_endpoint(text, label, _PROXY_SCHEMES, allow_empty=True)
     return text
 
 
@@ -512,6 +569,29 @@ def _write_file(file_name: str, data: dict[str, Any]) -> None:
             raise
     except OSError as exc:
         raise SettingsError(f"Impossibile salvare {file_name}: {exc}") from exc
+
+
+def zlibrary_summary() -> dict[str, Any]:
+    """Return the active Z-Library configuration without making requests."""
+    from StreamingCommunity.services.zlibrary import client as zclient
+
+    return {
+        "configured_domain": zclient.configured_domain(),
+        "proxy": zclient.configured_proxy(),
+        "has_credentials": bool(zclient.has_configured_credentials()),
+        "storage_dir": str(zclient.storage_dir()),
+        "tls": tls.tls_diagnostics(),
+    }
+
+
+def check_zlibrary() -> dict[str, Any]:
+    """Probe the Z-Library mirrors using the saved configuration.
+
+    Blocking network call: the settings UI runs it in a worker thread.
+    """
+    from StreamingCommunity.services.zlibrary import client as zclient
+
+    return dict(zclient.mirror_report())
 
 
 def _reload_runtime() -> None:

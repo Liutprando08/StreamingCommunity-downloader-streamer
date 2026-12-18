@@ -17,6 +17,8 @@ import urllib.request
 from dataclasses import dataclass, replace
 from typing import Any, Callable
 
+from StreamingCommunity.tls import urllib_https_handler
+
 from ..client import _NoRedirect
 from ..text import is_bidi_control, loads_clean
 from . import device
@@ -143,7 +145,7 @@ class Client:
         self._creds = credentials or Credentials()
         self._save = save
         self._lock = threading.RLock()
-        handlers: list[Any] = [_NoRedirect()]
+        handlers: list[Any] = [_NoRedirect(), urllib_https_handler()]
         proxy = (proxy or "").strip()
         if proxy:
             handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))

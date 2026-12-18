@@ -6,6 +6,8 @@ from typing import Any, cast
 import httpx2
 import ua_generator
 
+from StreamingCommunity.tls import httpx_verify
+
 # curl_cffi is a native extension: it is unavailable on Android. The rest of
 # the code keeps calling ``create_client_curl``; on hosts without the native
 # module we transparently fall back to httpx2.
@@ -100,11 +102,12 @@ def create_client(
     elif isinstance(proxy_val, str):
         proxy_arg = proxy_val
 
+    verify_value = _get_verify() if verify is None else verify
     return httpx2.Client(
         headers=_default_headers(headers),
         cookies=cookies,
         timeout=timeout if timeout is not None else _get_timeout(),
-        verify=_get_verify() if verify is None else verify,
+        verify=httpx_verify(verify_value),
         follow_redirects=follow_redirects,
         http2=http2,
         proxy=proxy_arg,
@@ -130,11 +133,12 @@ def create_async_client(
     elif isinstance(proxy_val, str):
         proxy_arg = proxy_val
 
+    verify_value = _get_verify() if verify is None else verify
     return httpx2.AsyncClient(
         headers=_default_headers(headers),
         cookies=cookies,
         timeout=timeout if timeout is not None else _get_timeout(),
-        verify=_get_verify() if verify is None else verify,
+        verify=httpx_verify(verify_value),
         follow_redirects=follow_redirects,
         http2=http2,
         proxy=proxy_arg,
@@ -157,6 +161,7 @@ def create_client_curl(
     (Android builds ship without the native module).
     """
     proxy_value = proxies if proxies is not None else _get_proxies()
+    verify_value = _get_verify() if verify is None else verify
 
     if not HAS_CURL_CFFI:
         proxy_arg: str | None = None
@@ -169,7 +174,7 @@ def create_client_curl(
             headers=_default_headers(headers),
             cookies=cookies,
             timeout=timeout if timeout is not None else _get_timeout(),
-            verify=_get_verify() if verify is None else verify,
+            verify=httpx_verify(verify_value),
             follow_redirects=allow_redirects,
             proxy=proxy_arg,
         )
@@ -178,7 +183,7 @@ def create_client_curl(
         headers=_default_headers(headers),
         cookies=cookies,
         timeout=timeout if timeout is not None else _get_timeout(),
-        verify=_get_verify() if verify is None else verify,
+        verify=verify_value,
         proxies=proxy_value,
         impersonate=impersonate,
         allow_redirects=allow_redirects,

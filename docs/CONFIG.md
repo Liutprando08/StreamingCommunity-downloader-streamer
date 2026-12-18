@@ -177,12 +177,18 @@ Z-Library works without an account: anonymous search, book details and
 downloads use EAPI's `dl` route and solve the download page's proof-of-work
 challenge automatically. Optional credentials are resolved in this order:
 `remix_userid`/`remix_userkey` cookies, then the engine session cached in
-`~/.config/zlib/session.json` (mode 0600), then `email`/`password` (a successful
+`~/.config/zlib/session.json` (mode 0600; on Android
+`$ZLIB_CONFIG_DIR/session.json` inside the app private home), then
+`email`/`password` (a successful
 login is cached there). A failed or missing optional login does not block
 anonymous search or downloads; `login.json` credentials are only needed for
 account features such as quotas/history. If the configured mirror is blocked
 by DiamWall (including self-redirect loops), the service probes known mirrors
-and retries on a working one.
+and retries on a working one. HTTPS calls load the bundled `certifi` CA file
+explicitly (also shown in the Android settings TLS status), because Android's
+OpenSSL ignores `SSL_CERT_FILE` when loading default trust paths. The Android
+settings screen validates domain and proxy URLs before saving and can test
+Z-Library mirror connectivity.
 
 ## `domains.json`
 Maps sites to their base URL. Downloaded if missing/empty. StreamingCommunity/AnimeWorld/AnimeUnity re-checked before first search when enabled. Trackers may use `mirrors`.

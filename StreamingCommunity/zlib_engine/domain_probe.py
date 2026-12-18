@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Callable, Iterable
 
+from StreamingCommunity.tls import urllib_https_handler
+
 from .client import _NoRedirect
 from .constants import DEFAULT_USER_AGENT, ENV_PROXY
 from .http_util import is_bot_protection_response, is_challenge_page
@@ -75,7 +77,7 @@ def known_domains() -> list[str]:
 
 
 def _opener(proxy_url: str) -> urllib.request.OpenerDirector:
-    handlers: list = [_NoRedirect()]
+    handlers: list = [_NoRedirect(), urllib_https_handler()]
     if proxy_url:
         handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
     else:

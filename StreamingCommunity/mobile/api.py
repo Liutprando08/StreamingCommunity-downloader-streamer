@@ -190,6 +190,12 @@ def _entry_payload(entry: Entries, provider: Any | None = None) -> dict[str, Any
         value = getattr(entry, field, None)
         if value not in (None, ""):
             payload[field] = value
+    # Keep the anonymous EAPI /dl/<token> link across the Android payload
+    # round-trip so downloading a search hit does not need a second detail
+    # request (and still works when only the search mirror answered).
+    download_url = getattr(entry, "_download_url", None)
+    if download_url not in (None, ""):
+        payload["_download_url"] = str(download_url)
     if provider is not None:
         # The Android UI uses this instead of guessing from ``type`` (anime
         # hits use TV/OVA/ONA while manga/books are their own media types).

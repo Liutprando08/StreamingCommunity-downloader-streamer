@@ -19,7 +19,13 @@ class TestBootstrap(unittest.TestCase):
         self._cwd = os.getcwd()
         self._saved = {
             key: os.environ.get(key)
-            for key in (bootstrap.HOME_ENV, bootstrap.OUTPUT_ENV)
+            for key in (
+                bootstrap.HOME_ENV,
+                bootstrap.OUTPUT_ENV,
+                bootstrap.ZLIB_CONFIG_ENV,
+                *bootstrap.tls.CA_ENV_VARS,
+                "HOME",
+            )
         }
 
     def tearDown(self):
@@ -48,6 +54,48 @@ class TestBootstrap(unittest.TestCase):
             paths = bootstrap.prepare(tmp, output_root=output)
             self.assertEqual(paths["output"], os.path.abspath(output))
             self.assertTrue(os.path.isdir(output))
+
+    def test_prepare_sets_writable_zlibrary_config_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = bootstrap.prepare(tmp)
+            expected = os.path.join(os.path.abspath(tmp), ".config", "zlib")
+            self.assertEqual(paths["zlib_config"], expected)
+            self.assertEqual(os.environ[bootstrap.ZLIB_CONFIG_ENV], expected)
+            self.assertTrue(os.path.isdir(expected))
+            self.assertEqual(os.stat(expected).st_mode & 0o777, 0o700)
+
+    def test_prepare_force_sets_readable_ca_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for variable in bootstrap.tls.CA_ENV_VARS:
+                os.environ[variable] = "/stale/missing-ca.pem"
+
+            paths = bootstrap.prepare(tmp)
+
+            diagnostics = paths["tls"]
+            self.assertTrue(diagnostics["readable"])
+            self.assertGreater(diagnostics["certificates"], 0)
+            ca_bundle = diagnostics["ca_bundle"]
+            self.assertTrue(os.path.isfile(ca_bundle))
+            for variable in bootstrap.tls.CA_ENV_VARS:
+                self.assertEqual(os.environ[variable], ca_bundle)
+            self.assertEqual(
+                diagnostics["env"],
+                {variable: ca_bundle for variable in bootstrap.tls.CA_ENV_VARS},
+            )
+
+    def test_prepare_points_android_home_at_app_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saved_android = os.environ.get("ANDROID_ARGUMENT")
+            os.environ["ANDROID_ARGUMENT"] = "/data"
+            try:
+                paths = bootstrap.prepare(tmp)
+            finally:
+                if saved_android is None:
+                    os.environ.pop("ANDROID_ARGUMENT", None)
+                else:
+                    os.environ["ANDROID_ARGUMENT"] = saved_android
+            self.assertEqual(os.environ["HOME"], paths["home"])
+            self.assertEqual(os.environ[bootstrap.ZLIB_CONFIG_ENV], paths["zlib_config"])
 
     def test_android_detection(self):
         saved = os.environ.get("ANDROID_ARGUMENT")
@@ -112,6 +160,32 @@ class TestMobileApi(unittest.TestCase):
         self.assertEqual(entry.name, "Example")
         self.assertEqual(entry.type, "tv")
         self.assertEqual(self.api._entry_payload(entry), payload)
+
+    def test_book_roundtrip_preserves_anonymous_download_url(self):
+        payload = {
+            "id": "42:hash",
+            "name": "A Book",
+            "type": "book",
+            "url": "https://example.test/book/42/hash",
+            "imdb_id": "",
+            "slug": "",
+            "year": "1965",
+            "desc": "",
+            "score": "",
+            "authors": "Frank Herbert",
+            "extension": "EPUB",
+            "_download_url": "https://article.sk/dl/token123",
+            "series": False,
+            "category": "Books",
+        }
+        entry = self.api._entry_from_payload(payload)
+        self.assertEqual(entry._download_url, payload["_download_url"])
+        roundtrip = self.api._entry_payload(entry)
+        self.assertEqual(roundtrip["_download_url"], payload["_download_url"])
+        self.assertEqual(
+            self.api._entry_from_payload(roundtrip)._download_url,
+            payload["_download_url"],
+        )
 
     def test_unknown_service_raises(self):
         with self.assertRaises(self.api.MobileError):
