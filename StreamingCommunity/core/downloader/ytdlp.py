@@ -5,13 +5,18 @@ from __future__ import annotations
 import logging
 import os
 import re
+import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from typing import Any, Callable
 from urllib.parse import urljoin
 
 import yt_dlp
+from yt_dlp.downloader import get_suitable_downloader as _ytdlp_get_suitable_downloader
+from yt_dlp.downloader.common import FileDownloader as _YtDlpFileDownloader
 from yt_dlp.utils import DownloadCancelled, DownloadError
 
 # Internal utilities
@@ -37,6 +42,106 @@ REFRESH_RETRIES = config_manager.config.get_int(
     "DOWNLOAD", "hls_refresh_retry", default=3
 )
 logger = logging.getLogger(__name__)
+
+
+class _ParallelFormatsFD(_YtDlpFileDownloader):
+    """Download yt-dlp's selected video/audio formats at the same time.
+
+    yt-dlp normally falls back to downloading every format in
+    ``requested_formats`` one after the other and merging them afterwards.
+    For HLS/DASH/progressive tracks with the same protocol that means the
+    audio stream only starts once the video stream has completed.  This
+    downloader runs each selected format with its regular yt-dlp downloader
+    in a thread pool; yt-dlp still performs the final merge/remux itself.
+    """
+
+    FD_NAME = "parallel"
+
+    def real_download(self, filename: str, info_dict: dict[str, Any]) -> bool:
+        formats = list(info_dict.get("requested_formats") or [])
+        if len(formats) <= 1:
+            return True
+
+        def download_one(fmt: dict[str, Any]) -> bool:
+            fmt_info = {
+                key: value
+                for key, value in info_dict.items()
+                if key not in ("requested_formats", "protocol", "url")
+            }
+            fmt_info.update(fmt)
+            target = fmt.get("filepath") or fmt_info.get("filepath") or filename
+            fmt_info["filepath"] = target
+
+            downloader_cls = _ytdlp_get_suitable_downloader(
+                fmt_info, self.params
+            )
+            if downloader_cls is None:
+                return False
+            downloader = downloader_cls(self.ydl, self.params)
+            for hook in self._progress_hooks:
+                # Skip the default console progress reporter; the project's
+                # own hooks are forwarded so each track updates its task bar.
+                if getattr(hook, "__func__", hook) is not _YtDlpFileDownloader.report_progress:
+                    downloader.add_progress_hook(hook)
+            success, _ = downloader.download(target, fmt_info)
+            return bool(success)
+
+        executor = ThreadPoolExecutor(max_workers=len(formats))
+        futures = [executor.submit(download_one, fmt) for fmt in formats]
+        try:
+            results = [future.result() for future in futures]
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            raise
+        finally:
+            executor.shutdown(wait=True)
+        return all(results)
+
+
+def _parallel_formats_selector(original):
+    """Wrap yt-dlp's downloader factory to pick the parallel downloader."""
+
+    def _selector(info_dict, *args, **kwargs):
+        downloader = original(info_dict, *args, **kwargs)
+        if (
+            downloader is None
+            and len(info_dict.get("requested_formats") or []) > 1
+        ):
+            return _ParallelFormatsFD
+        return downloader
+
+    _selector._sc_parallel_formats = True  # type: ignore[attr-defined]
+    _selector._sc_original = original  # type: ignore[attr-defined]
+    return _selector
+
+
+# yt-dlp resolves downloaders through a module-level function.  Guard the
+# temporary patch so overlapping downloads cannot clobber each other's restore.
+_PARALLEL_FORMATS_LOCK = threading.RLock()
+
+
+@contextmanager
+def _parallel_format_downloads():
+    """Enable concurrent format downloads inside yt-dlp for this scope."""
+    ydl_module = sys.modules.get("yt_dlp.YoutubeDL")
+    if ydl_module is None:
+        import importlib
+
+        ydl_module = importlib.import_module("yt_dlp.YoutubeDL")
+
+    original = getattr(ydl_module, "get_suitable_downloader", None)
+    if original is None:
+        yield
+        return
+
+    with _PARALLEL_FORMATS_LOCK:
+        patched = _parallel_formats_selector(original)
+        ydl_module.get_suitable_downloader = patched
+        try:
+            yield
+        finally:
+            ydl_module.get_suitable_downloader = original
 
 
 def _cfg(section: str, key: str, default: Any = None) -> Any:
@@ -830,7 +935,12 @@ class YTDLP_Downloader:
                     )
 
             try:
-                with yt_dlp.YoutubeDL(self._build_options(bar_mgr)) as ydl:  # type: ignore[arg-type]
+                parallel_ctx = (
+                    _parallel_format_downloads()
+                    if _cfg_bool("DOWNLOAD", "concurrent_download", True)
+                    else nullcontext()
+                )
+                with parallel_ctx, yt_dlp.YoutubeDL(self._build_options(bar_mgr)) as ydl:  # type: ignore[arg-type]
                     self._active_ydl = ydl
                     original_process_info = ydl.process_info
 
@@ -1235,10 +1345,24 @@ class YTDLP_Downloader:
         options["logger"] = _YtdlpLogger()
         return options
 
+    def _progress_task(self, data: dict[str, Any]) -> tuple[str, str]:
+        """Return the task key/label for the format that emitted progress."""
+        info = data.get("info_dict") or {}
+        if not isinstance(info, dict):
+            return "video", "Video"
+        vcodec = info.get("vcodec")
+        acodec = info.get("acodec")
+        if vcodec == "none" or (
+            acodec not in (None, "none") and vcodec in (None, "none")
+        ):
+            return "audio", "Audio"
+        return "video", "Video"
+
     def _progress_hook(self, bar_mgr: DownloadBarManager, data: dict[str, Any]) -> None:
         if self.download_id and download_tracker.is_stopped(self.download_id):
             raise DownloadCancelled("cancelled by user")
 
+        task_key, task_label = self._progress_task(data)
         status = data.get("status")
         if status == "finished" and self._ffmpeg_monitor is not None:
             # Native HLS downloads finish here before yt-dlp runs the ffmpeg
@@ -1269,8 +1393,8 @@ class YTDLP_Downloader:
             duration = internet_manager.format_time(eta) if eta is not None else "--"
 
             payload: dict[str, Any] = {
-                "task_key": "video",
-                "label": "Video",
+                "task_key": task_key,
+                "label": task_label,
                 "pct": percent,
                 "speed": speed_text,
                 "size": size,
@@ -1287,8 +1411,8 @@ class YTDLP_Downloader:
         elif status == "finished":
             bar_mgr.handle_progress_line(
                 {
-                    "task_key": "video",
-                    "label": "Video",
+                    "task_key": task_key,
+                    "label": task_label,
                     "pct": 100,
                     "speed": "0B/s",
                     "size": "",

@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
 
@@ -14,6 +15,7 @@ from rich.table import Table
 from StreamingCommunity.utils import config_manager
 from StreamingCommunity.utils.console.shared import console
 from StreamingCommunity.utils.http_client import create_client, get_headers
+from StreamingCommunity.core.ui.bar_manager import DownloadBarManager
 
 
 # Logic
@@ -46,7 +48,7 @@ class StreamDownloader:
         self.output_dir = os.path.dirname(output_path)
         self.output_filename = os.path.basename(output_path)
     
-    def download_stream(self, stream: Stream):
+    def download_stream(self, stream: Stream, bar_mgr=None):
         description = stream.get_description()
         
         # Get display info for progress bar
@@ -83,14 +85,20 @@ class StreamDownloader:
                 console.print(f"[red]Failed to download subtitle: {e}[/red]")
                 return None
         
-        # Video/Audio handling
+        # Video/Audio handling.  Include the description in the directory so
+        # two audio languages (or two tracks of the same type) never share
+        # segment files while downloading concurrently.
         folder_type = stream.type
-        seg_dir = os.path.join(self.temp_dir, folder_type, "segment")
+        safe_description = re.sub(r'[^\w.-]+', '_', description) or folder_type
+        seg_dir = os.path.join(
+            self.temp_dir, folder_type, safe_description, "segment"
+        )
         os.makedirs(seg_dir, exist_ok=True)
         
         if not self.segment_downloader.download_all(stream.segments, seg_dir, description, stream_type=stream.type, language=display_language,
             resolution=display_resolution, encryption_method=stream.encryption_method, key_data=stream.key_data, iv=stream.iv,
-            decryptor=self.decryptor if stream.encryption_method == 'AES-128' else None
+            decryptor=self.decryptor if stream.encryption_method == 'AES-128' else None,
+            bar_mgr=bar_mgr,
         ):
             console.print(f"[red]Download incomplete for {description}: aborting stream (a missing segment would break A/V sync).")
             return None
@@ -341,16 +349,80 @@ class Downloader:
                     except Exception as e:
                         self.logger.error(f"Failed to download key: {e}")
         
-        # Download streams
-        download_order = ['subtitle', 'video', 'audio']
-        for stream_type in download_order:
-            type_streams = [s for s in self.selected_streams if s.type == stream_type]
-            for stream in type_streams:
-                result = self.stream_orchestrator.download_stream(stream)
+        # Download subtitles first (small, quick), then fetch video and audio
+        # tracks concurrently so neither waits for the other.
+        subtitle_streams = [s for s in self.selected_streams if s.type == 'subtitle']
+        media_streams = [
+            s for s in self.selected_streams if s.type in ('video', 'audio')
+        ]
+        other_streams = [
+            s for s in self.selected_streams
+            if s.type not in ('subtitle', 'video', 'audio')
+        ]
+
+        def _download(stream, bar_mgr=None):
+            try:
+                result = self.stream_orchestrator.download_stream(
+                    stream, bar_mgr=bar_mgr
+                )
+            except Exception:
+                self.logger.exception(
+                    "Error downloading stream %s", stream.get_description()
+                )
+                return None, stream
+
+            if result:
+                return result, stream
+            return None, stream
+
+        with DownloadBarManager(self.download_id) as bar_mgr:
+            for stream in subtitle_streams + other_streams:
+                result, stream = _download(stream)
                 if result:
                     self.downloaded_results.append((result, stream))
                     if stream.drm.is_encrypted():
                         self.encrypted_files.append((result, stream))
+
+            results: dict[int, str] = {}
+            try:
+                concurrent = config_manager.config.get_bool(
+                    "DOWNLOAD", "concurrent_download", default=True
+                )
+            except (ValueError, KeyError):
+                concurrent = True
+            if len(media_streams) > 1 and concurrent:
+                with ThreadPoolExecutor(
+                    max_workers=len(media_streams)
+                ) as executor:
+                    futures = {
+                        executor.submit(_download, stream, bar_mgr): stream
+                        for stream in media_streams
+                    }
+                    for future in as_completed(futures):
+                        stream = futures[future]
+                        try:
+                            result, _ = future.result()
+                        except Exception:
+                            self.logger.exception(
+                                "Error downloading stream %s",
+                                stream.get_description(),
+                            )
+                            result = None
+                        if result:
+                            results[id(stream)] = result
+            else:
+                for stream in media_streams:
+                    result, _ = _download(stream, bar_mgr)
+                    if result:
+                        results[id(stream)] = result
+
+        # Keep downloaded_results in a deterministic video -> audio order.
+        for stream in media_streams:
+            result = results.get(id(stream))
+            if result:
+                self.downloaded_results.append((result, stream))
+                if stream.drm.is_encrypted():
+                    self.encrypted_files.append((result, stream))
         
         # Decrypt all encrypted files at once (DASH with DRM)
         if self.encrypted_files:

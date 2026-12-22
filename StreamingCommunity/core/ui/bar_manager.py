@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import platform
+import threading
 from contextlib import nullcontext
 from typing import Any
 
@@ -29,6 +30,7 @@ class DownloadBarManager:
         self.download_id = download_id
         self.tasks: dict[str, Any] = {}
         self.subtitle_sizes: dict[str, str] = {}
+        self._lock = threading.RLock()
         time_columns = []
         if SHOW_ELAPSED_REMAINING:
             time_columns = [
@@ -105,7 +107,10 @@ class DownloadBarManager:
     def handle_progress_line(self, parsed: dict[str, Any] | None):
         if not parsed:
             return
+        with self._lock:
+            self._handle_progress_line_locked(parsed)
 
+    def _handle_progress_line_locked(self, parsed: dict[str, Any]):
         key = (
             parsed.get("task_key")
             or parsed.get("_task_key")
@@ -182,9 +187,10 @@ class DownloadBarManager:
 
     def finish_all_tasks(self):
         if self.progress:
-            for tid in self.tasks.values():
-                if tid != "gui":
-                    self.progress.update(tid, completed=100)
+            with self._lock:
+                for tid in self.tasks.values():
+                    if tid != "gui":
+                        self.progress.update(tid, completed=100)
 
 
 class SilentDownloadBarManager(DownloadBarManager):
@@ -198,6 +204,7 @@ class SilentDownloadBarManager(DownloadBarManager):
         self.download_id = download_id
         self.progress = None
         self.tasks: dict[str, Any] = {}
+        self._lock = threading.RLock()
 
     def __enter__(self):
         return self

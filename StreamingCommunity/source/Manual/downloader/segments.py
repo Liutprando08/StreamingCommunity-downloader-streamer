@@ -5,6 +5,7 @@ import time
 import signal
 import logging
 import threading
+from contextlib import nullcontext
 
 
 # External libraries
@@ -50,7 +51,12 @@ class SegmentDownloader:
         """Check if download should be cancelled (signal or GUI stop)"""
         return shutdown_flag.is_set() or (self.download_id and download_tracker.is_stopped(self.download_id))
 
-    def download_segment(self, segment):
+    def download_segment(self, segment, failed_segments=None, failed_segments_lock=None):
+        if failed_segments is None:
+            failed_segments = globals()["failed_segments"]
+        if failed_segments_lock is None:
+            failed_segments_lock = globals()["failed_segments_lock"]
+
         if self.is_cancelled():
             return False
 
@@ -115,8 +121,13 @@ class SegmentDownloader:
             with open(output_path, 'wb') as f:
                 f.write(segment.content)
 
-    def download_all(self, segments, output_dir, description="segments", stream_type="media", language="und", resolution="", encryption_method=None, key_data=None, iv=None, decryptor=None):
+    def download_all(self, segments, output_dir, description="segments", stream_type="media", language="und", resolution="", encryption_method=None, key_data=None, iv=None, decryptor=None, bar_mgr=None):
         os.makedirs(output_dir, exist_ok=True)
+
+        # Failure tracking must be local to this download: video and audio
+        # streams are downloaded concurrently and both number segments from 1.
+        call_failed_segments = set()
+        call_failed_segments_lock = threading.Lock()
 
         with failed_segments_lock:
             failed_segments.clear()
@@ -148,9 +159,12 @@ class SegmentDownloader:
             })
 
         # Unified progress bar manager (Rich in CLI, null-context in GUI)
-        with DownloadBarManager(self.download_id) as bar_mgr:
+        manager = bar_mgr or DownloadBarManager(self.download_id)
+        manager_ctx = nullcontext(manager) if bar_mgr is not None else manager
+        with manager_ctx as bar_mgr:
             if bar_mgr.progress is not None:
-                bar_mgr.tasks["segments"] = bar_mgr.progress.add_task(
+                manager_key = f"segments:{description}"
+                bar_mgr.tasks[manager_key] = bar_mgr.progress.add_task(
                     display_desc,
                     total=100,
                     segment="0/0",
@@ -159,7 +173,15 @@ class SegmentDownloader:
                 )
 
             with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-                futures = {executor.submit(self.download_segment, seg): seg for seg in segments}
+                futures = {
+                    executor.submit(
+                        self.download_segment,
+                        seg,
+                        call_failed_segments,
+                        call_failed_segments_lock,
+                    ): seg
+                    for seg in segments
+                }
 
                 for future in as_completed(futures):
                     if self.is_cancelled():
@@ -202,9 +224,11 @@ class SegmentDownloader:
                         break
                     if seg.downloaded:
                         continue
-                    with failed_segments_lock:
-                        failed_segments.discard(seg.number)
-                    if self.download_segment(seg):
+                    with call_failed_segments_lock:
+                        call_failed_segments.discard(seg.number)
+                    if self.download_segment(
+                        seg, call_failed_segments, call_failed_segments_lock
+                    ):
                         downloaded_count += 1
                         failed_count -= 1
                         total_size += seg.size
