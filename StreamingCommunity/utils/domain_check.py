@@ -25,7 +25,12 @@ ALTADEFINIZIONE_SCRAPER_URL = (
     "https://www.giardiniblog.it/altadefinizione-nuovo-link/"
 )
 DEFAULT_TIMEOUT = 10.0
-URL_PATTERN = re.compile(r"https?://streaming-community\.[a-z0-9.-]+/?")
+# The advertised host may be a subdomain (e.g. go.streaming-community.dance),
+# so accept an optional subdomain label before the site name.
+URL_PATTERN = re.compile(
+    r"https?://(?:[a-z0-9-]+\.)?streaming-community\.[a-z0-9.-]+/?",
+    re.IGNORECASE,
+)
 ANIMEWORLD_URL_PATTERN = re.compile(
     r"https?://(?:www\.)?animeworld\.[a-z0-9.-]+/?"
 )
@@ -33,9 +38,10 @@ ANIMEUNITY_URL_PATTERN = re.compile(
     r"https?://(?:www\.)?animeunity\.[a-z0-9.-]+/?"
 )
 # Altadefinizione rotates between hosts such as altadefinizione.tv and
-# altadefinizionex.bar, so the token after the name is not always a dot.
+# altadefinizionex.bar, so the token after the name is not always a dot. The
+# current host can also be a subdomain (e.g. play.altadefinizionex.date).
 ALTADEFINIZIONE_URL_PATTERN = re.compile(
-    r"https?://(?:www\.)?altadefinizione[a-z0-9-]*\.[a-z0-9.-]+/?",
+    r"https?://(?:[a-z0-9-]+\.)?altadefinizione[a-z0-9-]*\.[a-z0-9.-]+/?",
     re.IGNORECASE,
 )
 logger = logging.getLogger(__name__)

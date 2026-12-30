@@ -213,6 +213,26 @@ class TestDirectMedia(unittest.TestCase):
             "https://animeworld.to",
         )
 
+    def test_domain_check_streamingcommunity_pattern(self):
+        html = (
+            '<p>Nuovo indirizzo: '
+            '<strong>https://go.streaming-community.dance'
+            '<span>/</span></strong></p>'
+        )
+        self.assertEqual(
+            domain_check._extract_domain(html, domain_check.URL_PATTERN),
+            "https://go.streaming-community.dance",
+        )
+        for host in (
+            "https://streaming-community.chat/",
+            "https://www.streaming-community.coffee",
+            "https://streaming-community.dance",
+        ):
+            self.assertEqual(
+                domain_check._extract_domain(host, domain_check.URL_PATTERN),
+                host.rstrip("/"),
+            )
+
     def test_domain_check_altadefinizione_pattern(self):
         html = (
             '<p>Nuovo indirizzo: '
@@ -225,10 +245,12 @@ class TestDirectMedia(unittest.TestCase):
             "https://altadefinizionex.bar",
         )
         # The name is followed by either a dot or a suffix (altadefinizione.tv,
-        # altadefinizionex.bar), and the advertised host may omit the scheme.
+        # altadefinizionex.bar), and the advertised host may use a subdomain
+        # (play.altadefinizionex.date).
         for host in (
             "https://altadefinizione.tv/",
             "https://www.altadefinizione01.com",
+            "https://play.altadefinizionex.date",
         ):
             self.assertEqual(
                 domain_check._extract_domain(
